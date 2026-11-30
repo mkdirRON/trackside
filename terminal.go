@@ -1,0 +1,156 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"fmt"
+	"math"
+	"os"
+	"regexp"
+	"time"
+)
+
+// Kitty graphics protocol (supported by Ghostty, Kitty and mostly WezTerm).
+// Spec: https://sw.kovidgoyal.net/kitty/graphics-protocol/
+//
+// Images are uploaded once, then "placed" by id. Moving a train is just a
+// new placement — a few dozen bytes — so frames are nearly free.
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func writeTemp(data []byte) (string, error) {
+	// The name must contain "tty-graphics-protocol" and live in a temp
+	// directory, or the terminal refuses to read (and delete) it.
+	f, err := os.CreateTemp("", "tty-graphics-protocol-*.img")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+var da1Reply = regexp.MustCompile(`\x1b\[\?[0-9;]*c`)
+
+// detectGraphics asks the terminal whether it understands Kitty graphics,
+// both through temp files and inline. The trailing "\x1b[c" is a question
+// every terminal answers, so we know when to stop waiting.
+func detectGraphics(w *bufio.Writer, in <-chan []byte) (inline, file bool) {
+	path, err := writeTemp([]byte{0, 0, 0})
+	if err == nil {
+		fmt.Fprintf(w, "\x1b_Gi=31,s=1,v=1,a=q,t=t,f=24;%s\x1b\\", b64(path))
+		defer os.Remove(path)
+	}
+	fmt.Fprintf(w, "\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+	w.WriteString("\x1b[c")
+	w.Flush()
+
+	var got []byte
+	deadline := time.After(1500 * time.Millisecond)
+wait:
+	for {
+		select {
+		case b, ok := <-in:
+			if !ok {
+				break wait
+			}
+			got = append(got, b...)
+			if da1Reply.Match(got) {
+				break wait
+			}
+		case <-deadline:
+			break wait
+		}
+	}
+	return bytes.Contains(got, []byte("i=32;OK")), bytes.Contains(got, []byte("i=31;OK"))
+}
+
+type tempFile struct {
+	name string
+	at   time.Time
+}
+
+type kitty struct {
+	useFile bool
+	pending []tempFile
+	placed  map[int]int // slot -> image id currently shown there
+}
+
+// upload sends image data under an id without showing it.
+// format is 24 (RGB) or 32 (RGBA).
+func (k *kitty) upload(w *bufio.Writer, id, format, iw, ih int, data []byte) error {
+	if k.useFile {
+		name, err := writeTemp(data)
+		if err != nil {
+			return err
+		}
+		k.pending = append(k.pending, tempFile{name, time.Now()})
+		fmt.Fprintf(w, "\x1b_Ga=t,f=%d,s=%d,v=%d,t=t,i=%d,q=2;%s\x1b\\", format, iw, ih, id, b64(name))
+		return nil
+	}
+	var zb bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&zb, zlib.BestSpeed)
+	zw.Write(data)
+	zw.Close()
+	enc := base64.StdEncoding.EncodeToString(zb.Bytes())
+	for i := 0; i < len(enc); i += 4096 {
+		end := min(i+4096, len(enc))
+		more := 1
+		if end == len(enc) {
+			more = 0
+		}
+		if i == 0 {
+			fmt.Fprintf(w, "\x1b_Ga=t,f=%d,s=%d,v=%d,o=z,i=%d,q=2,m=%d;%s\x1b\\", format, iw, ih, id, more, enc[i:end])
+		} else {
+			fmt.Fprintf(w, "\x1b_Gm=%d;%s\x1b\\", more, enc[i:end])
+		}
+	}
+	return nil
+}
+
+// place shows image id with its top-left corner at pixel (x, y). A slot is
+// one thing on screen (a train's body, its ripple); showing a different image
+// in a slot removes the old one. X and Y shift the image inside its first
+// cell, which is what gives sub-cell, pixel-smooth movement.
+func (k *kitty) place(w *bufio.Writer, slot, id int, x, y, cellW, cellH float64, z int) {
+	if prev, ok := k.placed[slot]; ok && prev != id {
+		fmt.Fprintf(w, "\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", prev)
+	}
+	k.placed[slot] = id
+	x, y = math.Max(0, x), math.Max(0, y)
+	col, row := int(x/cellW), int(y/cellH)
+	ox := min(int(x-float64(col)*cellW), int(cellW)-1)
+	oy := min(int(y-float64(row)*cellH), int(cellH)-1)
+	fmt.Fprintf(w, "\x1b[%d;%dH\x1b_Ga=p,i=%d,p=1,X=%d,Y=%d,C=1,q=2,z=%d\x1b\\", row+1, col+1, id, ox, oy, z)
+}
+
+// hide takes whatever is shown in a slot off the screen.
+func (k *kitty) hide(w *bufio.Writer, slot int) {
+	if id, ok := k.placed[slot]; ok {
+		fmt.Fprintf(w, "\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", id)
+		delete(k.placed, slot)
+	}
+}
+
+func (k *kitty) deleteAll(w *bufio.Writer) {
+	w.WriteString("\x1b_Ga=d,d=A,q=2\x1b\\")
+	k.placed = map[int]int{}
+}
+
+// reap removes uploaded temp files the terminal should have read by now
+// (it normally deletes them itself; this is a safety net).
+func (k *kitty) reap(all bool) {
+	keep := k.pending[:0]
+	for _, f := range k.pending {
+		if all || time.Since(f.at) > 5*time.Second {
+			os.Remove(f.name)
+		} else {
+			keep = append(keep, f)
+		}
+	}
+	k.pending = keep
+}

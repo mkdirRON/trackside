@@ -1,0 +1,6 @@
+# The built program (go build -o trackside .)
+/trackside
+*.test
+
+# macOS
+.DS_Store

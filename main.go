@@ -1,0 +1,793 @@
+// Trackside (still a spike): AI agents drawn as lines on a subway map in the
+// terminal, rendered two ways from the same scene:
+//
+//	pixel   — real pixels through the Kitty graphics protocol (Ghostty, Kitty)
+//	braille — 2x4 braille dots per cell plus truecolour, works almost anywhere
+//
+// It opens on a menu over a dimmed, running demo. The agents are still fake.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"flag"
+	"fmt"
+	"image"
+	"image/png"
+	"math"
+	"os"
+	"os/signal"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "hook": // run by an agent's hooks: silent, and always exits 0
+			if len(os.Args) > 2 && os.Args[2] == "claude" {
+				claudeHook(os.Stdin)
+			}
+			return
+		case "setup":
+			if len(os.Args) < 3 || os.Args[2] != "claude" {
+				fmt.Fprintln(os.Stderr, "usage: trackside setup claude [-project DIR] [-remove] [-yes] [-print]")
+				os.Exit(2)
+			}
+			if err := setupClaude(os.Args[3:], os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		case "emit":
+			if err := emit(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			return
+		}
+	}
+	mode := flag.String("mode", "auto", "auto, pixel or braille")
+	theme := flag.String("theme", "day", "day or cyber")
+	fps := flag.Int("fps", 60, "frames per second")
+	inline := flag.Bool("inline", false, "send images inline instead of through temp files")
+	calm := flag.Bool("calm", false, "reduced motion: no pulse ripples")
+	demo := flag.Bool("demo", false, "skip the menu and open the demo map")
+	snap := flag.String("snapshot", "", "render one frame of the demo to a .png (pixel) or .txt (braille) file and exit")
+	size := flag.String("size", "", "snapshot size: WxH pixels for .png, COLSxROWS for .txt")
+	snapScreen := flag.String("screen", "map", "snapshot screen: menu, connect or map")
+	snapAt := flag.Float64("at", 20, "snapshot this many seconds into the demo")
+	flag.Parse()
+	if _, ok := themes[*theme]; !ok {
+		fmt.Fprintln(os.Stderr, "unknown -theme; use day or cyber")
+		os.Exit(2)
+	}
+
+	var err error
+	if *snap != "" {
+		err = snapshot(themes[*theme], *snap, *size, *snapScreen, *snapAt, *calm)
+	} else {
+		err = run(*demo, *calm, *mode, *theme, *fps, *inline)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+type label struct {
+	row, col, width int
+	text            string // may contain colour codes; width is what shows
+	plain           string // the same text without colour codes
+}
+
+type App struct {
+	sc           *Scene // the scene on screen: live or demo
+	live, demo   *Scene
+	script       *Demo
+	tail         *Tail
+	rebuilt      chan *Renderer // a map redrawn in the background (a line changed style)
+	rebuilding   bool
+	theme        string
+	mode         string
+	canPixel     bool
+	cols, rows   int
+	mapRows      int
+	cellW, cellH float64
+	r            *Renderer
+	k            *kitty
+	frameMS      float64
+	paused       bool
+	prevLabels   []label
+	note         string
+	screen       string // screenMenu, screenConnect or screenMap
+	sel          int    // highlighted menu item
+}
+
+func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) error {
+	// The live map: catch up on recent events (agents may have been working
+	// while Trackside was closed), then follow new ones.
+	live := NewScene()
+	live.ClearLabels()
+	tail, recent := OpenTail(eventsPath(), 12*time.Hour)
+	for _, e := range recent {
+		live.Apply(e)
+	}
+	live.CheckAlive(time.Now(), alive)
+	live.DropLost()           // sessions that ended while Trackside was closed aren't worth showing
+	for i := 0; i < 40; i++ { // fast-forward so caught-up trains are already in place
+		live.Update(0.5)
+	}
+	demo := NewScene()
+	live.Calm, demo.Calm = calm, calm
+
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return fmt.Errorf("run this in a terminal (or use -snapshot)")
+	}
+	old, err := term.MakeRaw(fd)
+	if err != nil {
+		return err
+	}
+	defer term.Restore(fd, old)
+
+	w := bufio.NewWriterSize(os.Stdout, 1<<20)
+	in := make(chan []byte, 64)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if err != nil {
+				close(in)
+				return
+			}
+			b := make([]byte, n)
+			copy(b, buf[:n])
+			in <- b
+		}
+	}()
+
+	inlineOK, fileOK := detectGraphics(w, in)
+	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1),
+		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
+		k: &kitty{useFile: fileOK && !forceInline, placed: map[int]int{}}}
+	app.sc = app.backdrop()
+	// Open on the map when there's something to watch; the menu is for
+	// when nothing is connected yet.
+	if _, connected := live.Agents(); demoFirst || connected > 0 {
+		app.screen = screenMap
+		if demoFirst {
+			app.sc = demo
+		}
+	}
+	switch {
+	case mode == "braille":
+		app.mode = "braille"
+	case app.canPixel:
+		app.mode = "pixel"
+	default:
+		app.mode = "braille"
+		if mode == "pixel" {
+			app.note = " · this terminal can't show images, using braille"
+		}
+	}
+
+	w.WriteString("\x1b[?1049h\x1b[?25l")
+	defer func() {
+		app.k.deleteAll(w)
+		w.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
+		w.Flush()
+		app.k.reap(true)
+	}()
+
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	// Start the demo now, so its lines are in service from the first frame.
+	for _, e := range app.script.Tick(0) {
+		demo.Apply(e)
+	}
+	if err := app.layout(w); err != nil {
+		return err
+	}
+
+	tick := time.NewTicker(time.Second / time.Duration(max(1, fps)))
+	defer tick.Stop()
+	last := time.Now()
+	nextPoll, nextAlive := last, last
+	for {
+		relayout := false
+		select {
+		case b, ok := <-in:
+			if !ok {
+				return nil
+			}
+			for _, key := range parseKeys(b) {
+				switch {
+				case key == "q" || key == "ctrl-c":
+					return nil
+				case key == "t":
+					app.theme = nextTheme(app.theme)
+					relayout = true
+				case key == "m":
+					if app.mode == "pixel" {
+						app.mode = "braille"
+					} else if app.canPixel {
+						app.mode = "pixel"
+					}
+					relayout = true
+				case app.screen != screenMap:
+					quit, rebuild := app.menuKey(key)
+					if quit {
+						return nil
+					}
+					relayout = relayout || rebuild
+				case key == "esc":
+					app.screen = screenMenu
+					app.sc = app.backdrop()
+					relayout = true
+				case key == "a" && app.sc == app.demo: // stands in for answering the demo's permission prompt
+					for _, e := range app.script.Approve() {
+						app.demo.Apply(e)
+					}
+				case key == " ":
+					app.paused = !app.paused
+				}
+			}
+		case <-winch:
+			relayout = true
+		case nr := <-app.rebuilt:
+			app.rebuilding = false
+			if err := app.swapMap(w, nr); err != nil {
+				return err
+			}
+		case now := <-tick.C:
+			dt := math.Min(now.Sub(last).Seconds(), 0.1)
+			last = now
+			if !app.paused {
+				for _, e := range app.script.Tick(dt) {
+					app.demo.Apply(e)
+				}
+				app.live.Update(dt)
+				app.demo.Update(dt)
+			}
+			if now.After(nextPoll) { // new events from the agents
+				for _, e := range app.tail.Poll() {
+					app.live.Apply(e)
+				}
+				nextPoll = now.Add(100 * time.Millisecond)
+			}
+			if now.After(nextAlive) { // agents that vanished without a goodbye
+				app.live.CheckAlive(now, alive)
+				nextAlive = now.Add(2 * time.Second)
+			}
+			app.restyle()
+			if err := app.draw(w); err != nil {
+				return err
+			}
+		}
+		if relayout {
+			if err := app.layout(w); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// Image ids: each train has 200 — its body at every angle and light level,
+// then its ripple frames in its own colour and in the alarm colour.
+func bodyID(train, step, level int) int { return 100 + train*200 + level*angleSteps + step }
+func rippleID(train, f int, red bool) int {
+	id := 100 + train*200 + fillLevels*angleSteps + f
+	if red {
+		id += rippleFrames
+	}
+	return id
+}
+
+// backdrop is the scene behind the menu: the live map if any agent has
+// been on it, else the demo.
+func (a *App) backdrop() *Scene {
+	if onMap, _ := a.live.Agents(); onMap > 0 {
+		return a.live
+	}
+	return a.demo
+}
+
+// restyle redraws the map in the background when a line changes style (an
+// agent connected or disconnected). It's the only part of the map that
+// changes with agents, and it changes rarely, so the frame loop never waits
+// on it; the new map is swapped in when it's ready.
+func (a *App) restyle() {
+	want := a.sc.LineStyles()
+	if a.rebuilding || a.r == nil || slices.Equal(want, a.r.Styles) {
+		return
+	}
+	a.rebuilding = true
+	sc, w, h, st, th, dim := a.sc, a.r.W, a.r.H, a.r.St, a.r.Th, a.r.Dim
+	go func() {
+		nr := NewRenderer(sc, w, h, st, th, want)
+		nr.Dim = dim
+		a.rebuilt <- nr
+	}()
+}
+
+// swapMap shows a map redrawn by restyle, if it still fits what's on
+// screen (the window, theme or scene may have changed meanwhile).
+func (a *App) swapMap(w *bufio.Writer, nr *Renderer) error {
+	if a.r == nil || nr.W != a.r.W || nr.H != a.r.H || nr.Th != a.r.Th || nr.St != a.r.St {
+		return nil
+	}
+	nr.frame = a.r.frame
+	a.r = nr
+	if a.mode != "pixel" {
+		return nil
+	}
+	rgb := make([]byte, nr.W*nr.H*3)
+	nr.FlatRGB8(rgb)
+	if err := a.k.upload(w, 1, 24, nr.W, nr.H, rgb); err != nil {
+		return err
+	}
+	delete(a.k.placed, 0) // place it again so the new picture shows
+	a.k.place(w, 0, 1, 0, 0, a.cellW, a.cellH, zMap)
+	return w.Flush()
+}
+
+// Image layers. Below -1073741824 the terminal draws images under cell
+// background colours too, so coloured text (the line badges) shows on top.
+const (
+	zMap    = -1073741830
+	zRipple = -1073741829
+	zTrain  = -1073741828
+	zMarker = -1073741827
+)
+
+// Line markers: one ring image per line, shown in slot markerSlot+line.
+const (
+	markerID   = 50
+	markerSlot = 100
+)
+
+// markerSize is the ring's diameter in pixels: a little taller than a line
+// of text, so the letter sits inside it.
+func (a *App) markerSize() int { return int(math.Round(a.cellH * 1.2)) }
+
+func bgSeq(c RGB) string { return fmt.Sprintf("\x1b[48;2;%d;%d;%dm", to8(c.R), to8(c.G), to8(c.B)) }
+func fgSeq(c RGB) string { return fmt.Sprintf("\x1b[38;2;%d;%d;%dm", to8(c.R), to8(c.G), to8(c.B)) }
+
+// layout (re)builds everything that depends on the window size, view or theme.
+func (a *App) layout(w *bufio.Writer) error {
+	if a.rebuilding { // let a background redraw finish before touching the scene's colours
+		<-a.rebuilt
+		a.rebuilding = false
+	}
+	th := themes[a.theme]
+	a.live.ApplyTheme(th)
+	a.demo.ApplyTheme(th)
+	a.cols, a.rows = 100, 30
+	var xp, yp float64
+	if ws, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ); err == nil {
+		a.cols, a.rows = int(ws.Col), int(ws.Row)
+		xp, yp = float64(ws.Xpixel), float64(ws.Ypixel)
+	}
+	a.mapRows = max(a.rows-4, 4) // a blank row, two rows of agents, a help row
+	if a.mode == "pixel" && (xp == 0 || yp == 0) {
+		a.mode, a.canPixel = "braille", false
+		a.note = " · terminal didn't report its pixel size, using braille"
+	}
+	a.k.deleteAll(w)
+	// Clear with the default background: a cell with its own background
+	// colour would cover the map image.
+	w.WriteString("\x1b[0m\x1b[2J")
+	a.prevLabels = nil
+
+	if a.mode != "pixel" {
+		a.r = NewRenderer(a.sc, a.cols*2, a.mapRows*4, brailleStyle, th, a.sc.LineStyles())
+		a.r.Dim = dimFor(a.screen)
+		return nil
+	}
+
+	// Pixel mode: draw the map once at the screen's own resolution, so
+	// nothing gets stretched, and upload it with every train image.
+	a.cellW, a.cellH = xp/float64(a.cols), yp/float64(a.rows)
+	W, H := int(a.cellW*float64(a.cols)), int(a.cellH*float64(a.mapRows))
+	a.r = NewRenderer(a.sc, W, H, pixelStyle, th, a.sc.LineStyles())
+	a.r.Dim = dimFor(a.screen) // set before the map and train images are made
+	rgb := make([]byte, W*H*3)
+	a.r.FlatRGB8(rgb)
+	if err := a.k.upload(w, 1, 24, W, H, rgb); err != nil {
+		return err
+	}
+	a.k.place(w, 0, 1, 0, 0, a.cellW, a.cellH, zMap)
+
+	sprite := func(id int, c *Canvas) error {
+		buf := make([]byte, c.W*c.H*4)
+		c.RGBA8(buf)
+		return a.k.upload(w, id, 32, c.W, c.H, buf)
+	}
+	for i, ln := range a.sc.Lines {
+		if err := sprite(markerID+i, a.r.MarkerSprite(ln.Color, a.markerSize())); err != nil {
+			return err
+		}
+	}
+	for ti, t := range a.sc.Trains {
+		for lv := 0; lv < fillLevels; lv++ {
+			for s := 0; s < angleSteps; s++ {
+				if err := sprite(bodyID(ti, s, lv), a.r.BodySprite(t.Line.Color, s, lv)); err != nil {
+					return err
+				}
+			}
+		}
+		for f := 0; f < rippleFrames; f++ {
+			if err := sprite(rippleID(ti, f, false), a.r.RippleSprite(t.Line.Color, f)); err != nil {
+				return err
+			}
+			if err := sprite(rippleID(ti, f, true), a.r.RippleSprite(alarm, f)); err != nil {
+				return err
+			}
+		}
+	}
+	return w.Flush()
+}
+
+func (a *App) draw(w *bufio.Writer) error {
+	start := time.Now()
+	th := themes[a.theme]
+	w.WriteString("\x1b[?2026h") // synchronized update: show the frame all at once
+	textBG := "\x1b[49m"         // default background, so the map image shows through
+	if a.mode == "pixel" {
+		bs, rs := float64(a.r.BodySize()), float64(a.r.RippleSize())
+		for ti, t := range a.sc.Trains {
+			if !t.Shown() { // no agent, or its agent disconnected: no train
+				a.k.hide(w, 1+ti*2)
+				a.k.hide(w, 2+ti*2)
+				continue
+			}
+			pos, ang := t.Line.Path.At(t.S)
+			p := a.r.V.P(pos)
+			if rp, ok := rippleFor(a.sc, t); ok {
+				f := int(rp*rippleFrames) % rippleFrames
+				a.k.place(w, 2+ti*2, rippleID(ti, f, t.Held()), p.X-rs/2, p.Y-rs/2, a.cellW, a.cellH, zRipple)
+			} else {
+				a.k.hide(w, 2+ti*2)
+			}
+			a.k.place(w, 1+ti*2, bodyID(ti, angleStep(ang), fillLevel(t.Fill)), p.X-bs/2, p.Y-bs/2, a.cellW, a.cellH, zTrain)
+		}
+		// Each line's marker ring, centred on the cell where its letter goes.
+		ms := float64(a.markerSize())
+		placed := map[int]bool{}
+		for _, m := range a.markers() {
+			cx, cy := (float64(m.col)-0.5)*a.cellW, (float64(m.row)-0.5)*a.cellH
+			a.k.place(w, markerSlot+m.line, markerID+m.line, cx-ms/2, cy-ms/2, a.cellW, a.cellH, zMarker)
+			placed[m.line] = true
+		}
+		for i := range a.sc.Lines {
+			if !placed[i] {
+				a.k.hide(w, markerSlot+i)
+			}
+		}
+		// Text over an image stays until overwritten, so blank old labels.
+		for _, l := range a.prevLabels {
+			fmt.Fprintf(w, "\x1b[%d;%dH\x1b[0m%s", l.row, l.col, strings.Repeat(" ", l.width))
+		}
+	} else {
+		a.r.Braille(w, a.sc, a.cols, a.mapRows, false)
+		textBG = bgSeq(th.Paper)
+	}
+	a.prevLabels = a.overlay(th)
+	for _, l := range a.prevLabels {
+		fmt.Fprintf(w, "\x1b[%d;%dH\x1b[0m%s%s\x1b[0m", l.row, l.col, textBG, strings.ReplaceAll(l.text, "\x1b[0m", "\x1b[0m"+textBG))
+	}
+	if a.screen == screenMap {
+		a.statusBox(w, th)
+	} else { // no legend behind the menu: just the background colour
+		for r := a.mapRows + 1; r <= a.rows; r++ {
+			fmt.Fprintf(w, "\x1b[%d;1H\x1b[0m%s\x1b[2K", r, bgSeq(th.Paper))
+		}
+	}
+	w.WriteString("\x1b[?2026l")
+	err := w.Flush()
+	a.k.reap(false)
+	a.frameMS = a.frameMS*0.9 + float64(time.Since(start).Microseconds())/1000*0.1
+	return err
+}
+
+// anchor finds the cell where text of the given width should start so it
+// sits on one side of point p, as close as it can without touching the
+// circle of radius rad (world units) drawn around p. onLine says a line runs
+// through p, so text beside it must also clear a diagonal; a tick's tip has
+// no line through it, so its label can sit right against it.
+func (a *App) anchor(p Pt, side string, width int, rad float64, onLine bool) (row, col int) {
+	cw := float64(a.r.W) / float64(a.cols)
+	ch := float64(a.r.H) / float64(a.mapRows)
+	q := a.r.V.P(p)
+	rp := rad * a.r.V.K
+	// Letters don't fill the whole cell height, so a circle on a line may dip
+	// a little into the label's row without touching the text. A tick's tip
+	// is different: it points straight at the letters, so keep a clear gap.
+	slack := 0.3 * ch
+	if !onLine {
+		slack = -0.08 * ch
+	}
+	top, bottom := q.Y-rp+slack, q.Y+rp-slack
+	up := int(math.Floor(top/ch)) - 1   // last row that ends above the circle
+	down := int(math.Ceil(bottom / ch)) // first row that starts below it
+	mid, c := int(q.Y/ch), int(q.X/cw)
+	// Beside a point on a line, also clear a diagonal through it: within the
+	// point's own row a 45° line reaches half a row sideways.
+	side2 := rp + 0.6*cw
+	if onLine {
+		side2 = math.Max(rp, ch/2) + 0.4*cw
+	}
+	switch side {
+	case "t":
+		row, col = up, c-width/2
+	case "b":
+		row, col = down, c-width/2
+	case "tl":
+		row, col = up, int(math.Floor((q.X-rp)/cw))-width
+	case "tr":
+		row, col = up, int(math.Ceil((q.X+rp)/cw))
+	case "bl":
+		row, col = down, int(math.Floor((q.X-rp)/cw))-width
+	case "br":
+		row, col = down, int(math.Ceil((q.X+rp)/cw))
+	case "t0":
+		row, col = up, c
+	case "b0":
+		row, col = down, c
+	case "l":
+		row, col = mid, int(math.Floor((q.X-side2)/cw))-width
+	default: // "r"
+		row, col = mid, int(math.Ceil((q.X+side2)/cw))
+	}
+	return row + 1, col + 1 // terminals count from 1
+}
+
+// entry is where a line's drawn stretch begins (its first terminus) —
+// that's where its name goes.
+func (a *App) entry(ln *Line) Pt {
+	p, _ := ln.Path.At(a.r.Span[ln][0])
+	return p
+}
+
+// marker is where a line's marker sits: the cell of its letter, at the
+// start of the line, with the line's italic tag beside it.
+type marker struct {
+	line     int // index into the scene's lines
+	row, col int // the letter's cell
+	tag      string
+}
+
+// markers places a marker for every line with an agent. Nothing else on
+// the map is written in words: stations, states and approvals show as
+// shapes, and the status box at the bottom says the rest.
+var oppositeSide = map[string]string{"r": "l", "l": "r", "tr": "tl", "tl": "tr", "br": "bl", "bl": "br"}
+
+func (a *App) markers() []marker {
+	var out []marker
+	for i, t := range a.sc.Trains {
+		if t.Agent == nil {
+			continue
+		}
+		ln, tag := t.Line, clip(t.Agent.Name, 16)
+		width := 3 + len([]rune(tag)) // letter, two spaces, tag
+		// Put the marker on its usual side of the line. If it doesn't fit there
+		// (a narrow window), use the opposite side rather than squeezing it
+		// back over the line.
+		fits := func(col int) bool { return col >= 2 && col+width-1 <= a.cols }
+		side := ln.BadgeSide
+		row, col := a.anchor(a.entry(ln), side, width, a.r.St.Line/2+1.5, true)
+		if !fits(col) {
+			if other, ok := oppositeSide[side]; ok {
+				if r2, c2 := a.anchor(a.entry(ln), other, width, a.r.St.Line/2+1.5, true); fits(c2) {
+					row, col = r2, c2
+				}
+			}
+		}
+		col = max(2, min(col, a.cols-width+1)) // leave room for the ring around the letter
+		if row >= 1 && row <= a.mapRows {
+			out = append(out, marker{i, row, col, tag})
+		}
+	}
+	return out
+}
+
+// labels is the only text on the map: each line's letter (sitting in its
+// ring) and a light italic tag saying what the line is.
+func (a *App) labels(th Theme) []label {
+	var out []label
+	for _, m := range a.markers() {
+		ln := a.sc.Lines[m.line]
+		letter := fgSeq(ln.Color) + "\x1b[1m" + ln.Code + "\x1b[22m"
+		if a.mode != "pixel" { // no ring images in braille: a coloured block instead
+			letter = bgSeq(ln.Color) + fgSeq(th.Paper) + "\x1b[1m" + ln.Code + "\x1b[0m"
+		}
+		plain := ln.Code + "  " + m.tag
+		out = append(out, label{m.row, m.col, len([]rune(plain)),
+			letter + "  " + fgSeq(th.Faint) + "\x1b[3m" + m.tag + "\x1b[23m", plain})
+	}
+	return out
+}
+
+// statusBox is the light box under the map: every line's letter and tag,
+// plus a word only when something needs saying — an agent was just given
+// work, needs approval, disconnected, or came back.
+func (a *App) statusBox(w *bufio.Writer, th Theme) {
+	paper := bgSeq(th.Paper)
+	for r := a.mapRows + 1; r <= a.rows; r++ {
+		fmt.Fprintf(w, "\x1b[%d;1H\x1b[0m%s\x1b[2K", r, paper)
+	}
+	faint := fgSeq(th.Faint)
+	type entry struct{ plain, styled string }
+	var entries []entry
+	for _, t := range a.sc.Trains {
+		ag := t.Agent
+		if ag == nil {
+			continue
+		}
+		ln := t.Line
+		tag := clip(ag.Name, 16)
+		e := entry{ln.Code + " " + tag,
+			fgSeq(ln.Color) + "\x1b[1m" + ln.Code + "\x1b[22m " + faint + "\x1b[3m" + tag + "\x1b[23m"}
+		note, col, bold := "", th.Faint, ""
+		switch {
+		case ag.State == stateHeld:
+			note, col, bold = "needs approval", alarm, "\x1b[1m"
+		case ag.State == stateLost:
+			note = "disconnected"
+		case time.Since(ag.Back) < 5*time.Second:
+			note, col = "reconnected", ln.Color
+		case ag.State == stateWorking && time.Since(ag.Prompted) < 5*time.Second:
+			note, col = "prompted", ln.Color
+		}
+		if note != "" {
+			e.plain += " · " + note
+			e.styled += faint + " · " + fgSeq(col) + bold + note + "\x1b[22m"
+		}
+		entries = append(entries, e)
+	}
+	if len(entries) == 0 {
+		s := "No agents connected yet · esc, then Connect an agent"
+		entries = append(entries, entry{s, faint + "\x1b[3m" + s + "\x1b[23m"})
+	}
+
+	// Fill two rows, left to right.
+	inner := max(20, a.cols-6)
+	var rows [2][]entry
+	var widths [2]int
+	r := 0
+	for _, e := range entries {
+		n := len([]rune(e.plain))
+		if widths[r] > 0 && widths[r]+3+n > inner {
+			if r == 1 {
+				break
+			}
+			r++
+		}
+		if widths[r] > 0 {
+			widths[r] += 3
+		}
+		widths[r] += n
+		rows[r] = append(rows[r], e)
+	}
+	keys := "esc menu · t theme · q quit"
+	if a.sc == a.demo {
+		keys = "esc menu · a approve · t theme · q quit"
+	}
+	if a.paused {
+		keys = "paused · " + keys
+	}
+	bw := max(widths[0], widths[1], len([]rune(keys))+2) + 4 // box width, borders included
+	edge := fgSeq(th.Faint.Mix(th.Paper, 0.55))
+	fmt.Fprintf(w, "\x1b[%d;2H%s%s╭%s╮", a.mapRows+1, paper, edge, strings.Repeat("─", bw-2))
+	for i, row := range rows {
+		fmt.Fprintf(w, "\x1b[%d;2H%s│ ", a.mapRows+2+i, edge)
+		for j, e := range row {
+			if j > 0 {
+				w.WriteString("   ")
+			}
+			w.WriteString(e.styled + paper)
+		}
+		fmt.Fprintf(w, "%s%s │", strings.Repeat(" ", bw-4-widths[i]), edge)
+	}
+	fmt.Fprintf(w, "\x1b[%d;2H%s╰─ %s%s %s╯\x1b[0m", a.mapRows+4, edge, faint+keys+edge, "",
+		strings.Repeat("─", max(0, bw-5-len([]rune(keys)))))
+}
+
+var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// snapshot renders the demo `at` seconds in (or, with TRACKSIDE_SNAPSHOT=live,
+// the live map from the events file) to a file, for checking the look
+// without a terminal.
+func snapshot(th Theme, path, size, screen string, at float64, calm bool) error {
+	sc, live := NewScene(), NewScene()
+	app := &App{sc: sc, demo: sc, live: live, screen: screen}
+	if os.Getenv("TRACKSIDE_SNAPSHOT") == "live" {
+		live.ClearLabels()
+		_, recent := OpenTail(eventsPath(), 12*time.Hour)
+		for _, e := range recent {
+			live.Apply(e)
+		}
+		live.CheckAlive(time.Now(), alive)
+		live.DropLost()           // sessions that ended while Trackside was closed aren't worth showing
+		for i := 0; i < 40; i++ { // as on launch: caught-up trains travel to where they are
+			live.Update(0.5)
+		}
+		app.sc, sc = live, live
+	} else {
+		d := NewDemo()
+		for t := 0.0; t < at; t += 1.0 / 30 {
+			for _, e := range d.Tick(1.0 / 30) {
+				sc.Apply(e)
+			}
+			sc.Update(1.0 / 30)
+		}
+	}
+	sc.Calm = calm
+	sc.ApplyTheme(th)
+	var x, y int
+	if size != "" {
+		if _, err := fmt.Sscanf(size, "%dx%d", &x, &y); err != nil {
+			return fmt.Errorf("bad -size %q", size)
+		}
+	}
+	if strings.HasSuffix(path, ".png") {
+		if x == 0 {
+			x, y = 1400, 840
+		}
+		r := NewRenderer(sc, x, y, pixelStyle, th, sc.LineStyles())
+		rgb := make([]byte, x*y*3)
+		frame := r.Composite(sc, true)
+		frame.Tint(th.Paper, dimFor(screen))
+		frame.RGB8(rgb)
+		img := image.NewRGBA(image.Rect(0, 0, x, y))
+		for i, j := 0, 0; i < len(rgb); i, j = i+3, j+4 {
+			img.Pix[j], img.Pix[j+1], img.Pix[j+2], img.Pix[j+3] = rgb[i], rgb[i+1], rgb[i+2], 255
+		}
+		f, err := os.Create(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return png.Encode(f, img)
+	}
+	if x == 0 {
+		x, y = 160, 45
+	}
+	r := NewRenderer(sc, x*2, y*4, brailleStyle, th, sc.LineStyles())
+	r.Dim = dimFor(screen)
+	var b bytes.Buffer
+	bw := bufio.NewWriter(&b)
+	r.Braille(bw, sc, x, y, true)
+	bw.WriteString("\n")
+	bw.Flush()
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		return err
+	}
+	// Also write a plain-text copy with the labels laid over the dots, to
+	// check where labels land without a terminal.
+	grid := strings.Split(ansi.ReplaceAllString(b.String(), ""), "\n")
+	rows := make([][]rune, len(grid))
+	for i, g := range grid {
+		rows[i] = []rune(g)
+	}
+	app.r, app.cols, app.mapRows, app.rows = r, x, y, y
+	for _, l := range app.overlay(th) {
+		for i, ch := range []rune(l.plain) {
+			if row, col := l.row-1, l.col-1+i; row < len(rows) && col < len(rows[row]) {
+				rows[row][col] = ch
+			}
+		}
+	}
+	var out strings.Builder
+	for _, rr := range rows {
+		out.WriteString(string(rr) + "\n")
+	}
+	return os.WriteFile(strings.TrimSuffix(path, ".txt")+".labels.txt", []byte(out.String()), 0o644)
+}

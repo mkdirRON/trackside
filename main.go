@@ -31,16 +31,26 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "hook": // run by an agent's hooks: silent, and always exits 0
-			if len(os.Args) > 2 && os.Args[2] == "claude" {
-				claudeHook(os.Stdin)
+			if len(os.Args) > 2 {
+				switch os.Args[2] {
+				case "claude":
+					claudeHook(os.Stdin)
+				case "codex":
+					codexHook(os.Stdin)
+				}
 			}
 			return
 		case "setup":
-			if len(os.Args) < 3 || os.Args[2] != "claude" {
-				fmt.Fprintln(os.Stderr, "usage: trackside setup claude [-project DIR] [-remove] [-yes] [-print]")
+			var ag hookAgent
+			ok := len(os.Args) > 2
+			if ok {
+				ag, ok = hookAgentNamed(os.Args[2])
+			}
+			if !ok {
+				fmt.Fprintln(os.Stderr, "usage: trackside setup claude|codex [-project DIR] [-remove] [-yes] [-print]")
 				os.Exit(2)
 			}
-			if err := setupClaude(os.Args[3:], os.Stdin, os.Stdout); err != nil {
+			if err := setupHooks(ag, os.Args[3:], os.Stdin, os.Stdout); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
@@ -107,14 +117,19 @@ type App struct {
 	paused       bool
 	prevLabels   []label
 	note         string
-	screen       string // screenMenu, screenConnect or screenMap
-	sel          int    // highlighted menu item
+	in           <-chan []byte // what the terminal sends: keys, and answers to questions
+	screen       string        // screenMenu, screenConnect or screenMap
+	sel          int           // highlighted menu item
 
 	// Pixel mode only. Images are made when first needed and forgotten
 	// whenever layout clears the screen.
 	ty         *Type              // Helvetica for the map's text; nil means terminal text
 	textSig    map[int]string     // what each text image on screen shows, by slot
 	stripeSets map[int]*stripeSet // candy-cane stripes, by line
+	litSets    map[int]*litSet    // lit lines, by line
+	litPending map[int]bool       // lit lines being drawn in the background
+	litReady   chan litImages     // ...and here they come
+	litGen     int                // bumped by layout, so stale ones are dropped
 }
 
 func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) error {
@@ -161,17 +176,15 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	}()
 
 	inlineOK, fileOK := detectGraphics(w, in)
-	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1),
+	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1), litReady: make(chan litImages, 64),
 		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
 		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, placed: map[int]int{}}}
+	app.in = in
 	app.sc = app.backdrop()
-	// Open on the map when there's something to watch; the menu is for
-	// when nothing is connected yet.
-	if _, connected := live.Agents(); demoFirst || connected > 0 {
-		app.screen = screenMap
-		if demoFirst {
-			app.sc = demo
-		}
+	// Always open on the menu (over the live map, dimmed, if agents are on
+	// it). -demo goes straight to the demo.
+	if demoFirst {
+		app.screen, app.sc = screenMap, demo
 	}
 	switch {
 	case mode == "braille":
@@ -253,6 +266,10 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 			if err := app.swapMap(w, nr); err != nil {
 				return err
 			}
+		case li := <-app.litReady:
+			if err := app.gotLit(w, li); err != nil {
+				return err
+			}
 		case now := <-tick.C:
 			dt := math.Min(now.Sub(last).Seconds(), 0.1)
 			last = now
@@ -332,6 +349,7 @@ func (a *App) swapMap(w *bufio.Writer, nr *Renderer) error {
 	}
 	nr.frame = a.r.frame
 	nr.stripeCache = a.r.stripeCache // same size, same lines: same stripes
+	nr.litCache = a.r.litCache
 	a.r = nr
 	if a.mode != "pixel" {
 		return nil
@@ -361,7 +379,8 @@ func (a *App) uploadMap(w *bufio.Writer, r *Renderer) error {
 // Image layers, bottom to top. Below -1073741824 the terminal draws images
 // under cell background colours too, so coloured text shows on top.
 const (
-	zMap    = -1073741832
+	zMap    = -1073741833
+	zLit    = -1073741832 // working agents' lines, in full colour over their pale ones
 	zStripe = -1073741831 // candy-cane stripes on a line waiting for approval
 	zRipple = -1073741830
 	zTrain  = -1073741829
@@ -406,7 +425,8 @@ func (a *App) layout(w *bufio.Writer) error {
 		a.note = " · terminal didn't report its pixel size, using braille"
 	}
 	a.k.deleteAll(w)
-	a.textSig, a.stripeSets = map[int]string{}, nil // their images are gone
+	a.textSig, a.stripeSets, a.litSets, a.litPending = map[int]string{}, nil, nil, nil // their images are gone
+	a.litGen++
 	// Clear with the default background: a cell with its own background
 	// colour would cover the map image.
 	w.WriteString("\x1b[0m\x1b[2J")
@@ -424,7 +444,11 @@ func (a *App) layout(w *bufio.Writer) error {
 
 	// Pixel mode: draw the map once at the screen's own resolution, so
 	// nothing gets stretched, and upload it with every train image.
-	a.cellW, a.cellH = xp/float64(a.cols), yp/float64(a.rows)
+	saidW, saidH := 0, 0
+	if a.in != nil { // ask the terminal; the window's size can include padding
+		saidW, saidH, _ = queryCellSize(w, a.in)
+	}
+	a.cellW, a.cellH = cellSize(xp, yp, a.cols, a.rows, saidW, saidH)
 	W, H := int(a.cellW*float64(a.cols)), int(a.cellH*float64(a.mapRows))
 	a.r = NewRenderer(a.sc, W, H, pixelStyle, th, a.sc.LineStyles())
 	a.r.Dim = dimFor(a.screen) // set before the map and train images are made
@@ -472,6 +496,9 @@ func (a *App) draw(w *bufio.Writer) error {
 	w.WriteString("\x1b[?2026h") // synchronized update: show the frame all at once
 	textBG := "\x1b[49m"         // default background, so the map image shows through
 	if a.mode == "pixel" {
+		if err := a.drawLitLines(w); err != nil {
+			return err
+		}
 		if err := a.drawStripes(w); err != nil {
 			return err
 		}

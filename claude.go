@@ -78,18 +78,16 @@ func claudeEvent(p map[string]any, now time.Time) (Event, bool) {
 	return e, true
 }
 
-// claudeName is what the map calls a session: its title if it has one,
-// else the folder it runs in.
+// claudeName is what the map calls a session: the folder it runs in. Not
+// its title: Claude Code sends that with only some events (so the name would
+// keep changing), and a title is a summary of what was said.
 func claudeName(p map[string]any) string {
-	name := str(p, "session_title")
-	if name == "" {
-		dir := str(p, "cwd")
-		if d := os.Getenv("CLAUDE_PROJECT_DIR"); d != "" {
-			dir = d
-		}
-		name = filepath.Base(dir)
+	dir := str(p, "cwd")
+	if d := os.Getenv("CLAUDE_PROJECT_DIR"); d != "" {
+		dir = d
 	}
-	if name == "." || name == "/" {
+	name := filepath.Base(dir)
+	if name == "." || name == "/" || name == "" {
 		name = "claude"
 	}
 	return clip(name, 20)

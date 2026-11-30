@@ -150,12 +150,22 @@ func (sc *Scene) trainFor(e Event) *Train {
 		}
 	}
 	if e.Kind == KindHello && e.Reason == "clear" && e.PID > 1 {
+		// Only when the process runs a single session: Codex runs every
+		// window's sessions in one shared process, and one window's /clear
+		// mustn't take over another window's line.
+		var match *Train
 		for _, t := range sc.Trains {
 			if a := t.Agent; a != nil && a.PID == e.PID && a.Source == e.Source && a.State != stateLost {
-				sc.lastLine[key] = sc.lineIndex(t)
-				a.Key = key
-				return t
+				if match != nil {
+					return nil
+				}
+				match = t
 			}
+		}
+		if match != nil {
+			sc.lastLine[key] = sc.lineIndex(match)
+			match.Agent.Key = key
+			return match
 		}
 	}
 	return nil
@@ -339,4 +349,19 @@ func (sc *Scene) Update(dt float64) {
 			}
 		}
 	}
+}
+
+// ConnectedFrom counts the connected agents of one kind ("claude-code",
+// "codex", ...).
+func (sc *Scene) ConnectedFrom(source string) int {
+	if sc == nil {
+		return 0
+	}
+	n := 0
+	for _, t := range sc.Trains {
+		if a := t.Agent; a != nil && a.Source == source && a.State != stateLost {
+			n++
+		}
+	}
+	return n
 }

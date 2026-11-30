@@ -14,26 +14,68 @@ import (
 	"time"
 )
 
+// hookAgent is an agent whose hooks Trackside can set up. Claude Code and
+// Codex keep hooks in the same shape of JSON — event, matcher groups, then
+// handlers — so one set of careful editing code serves both.
+type hookAgent struct {
+	name        string // the word after "trackside hook" and "trackside setup"
+	product     string // "Claude Code"
+	short       string // "Claude"
+	events      []string
+	entry       func(bin, event string) map[string]any
+	userFile    func(home string) string
+	projectFile func(dir string) string
+	projectHelp string // what -project does
+	after       string // what to do once the hooks are saved
+}
+
+// marker identifies Trackside's own hook entries for this agent, so setup can
+// find, skip and remove them without touching anyone else's.
+func (ag hookAgent) marker() string { return "hook " + ag.name }
+
+func hookAgentNamed(name string) (hookAgent, bool) {
+	switch name {
+	case "claude":
+		return claudeAgent, true
+	case "codex":
+		return codexAgent, true
+	}
+	return hookAgent{}, false
+}
+
 // The Claude Code hook events Trackside listens to.
 var claudeEvents = []string{
 	"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
 	"PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
 }
 
-// hookMarker identifies Trackside's own hook entries, so setup can find,
-// skip and remove them without touching anyone else's.
+// hookMarker identifies Trackside's own Claude Code hook entries.
 const hookMarker = "hook claude"
+
+var claudeAgent = hookAgent{
+	name: "claude", product: "Claude Code", short: "Claude",
+	events: claudeEvents, entry: hookEntry,
+	userFile:    func(home string) string { return filepath.Join(home, ".claude", "settings.json") },
+	projectFile: func(dir string) string { return filepath.Join(dir, ".claude", "settings.local.json") },
+	projectHelp: "add the hooks to this project only (its .claude/settings.local.json) instead of every project",
+	after:       "Start (or restart) Claude Code; it will appear in Trackside as a new line.",
+}
 
 func installedBinary() string { return filepath.Join(dataDir(), "bin", "trackside") }
 
-// setupClaude adds (or with --remove, takes out) Trackside's hooks in a
-// Claude Code settings file. It shows the change and asks before saving,
-// keeps a backup, leaves every other setting and hook as it was, and running
-// it twice changes nothing more.
+// setupClaude sets up Claude Code's hooks (see setupHooks).
 func setupClaude(args []string, in io.Reader, out io.Writer) error {
-	fs := flag.NewFlagSet("setup claude", flag.ContinueOnError)
+	return setupHooks(claudeAgent, args, in, out)
+}
+
+// setupHooks adds (or with --remove, takes out) Trackside's hooks in an
+// agent's settings file. It shows the change and asks before saving, keeps a
+// backup, leaves every other setting and hook as it was, and running it twice
+// changes nothing more.
+func setupHooks(ag hookAgent, args []string, in io.Reader, out io.Writer) error {
+	fs := flag.NewFlagSet("setup "+ag.name, flag.ContinueOnError)
 	fs.SetOutput(out)
-	project := fs.String("project", "", "add the hooks to this project only (its .claude/settings.local.json) instead of every project")
+	project := fs.String("project", "", ag.projectHelp)
 	remove := fs.Bool("remove", false, "take Trackside's hooks out again")
 	yes := fs.Bool("yes", false, "save without asking")
 	printOnly := fs.Bool("print", false, "only print the hook settings, change nothing")
@@ -41,13 +83,13 @@ func setupClaude(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	path := filepath.Join(home, ".claude", "settings.json")
+	path := ag.userFile(home)
 	if *project != "" {
-		path = filepath.Join(*project, ".claude", "settings.local.json")
+		path = ag.projectFile(*project)
 	}
 	bin := installedBinary()
 	if *printOnly {
-		b, _ := json.MarshalIndent(map[string]any{"hooks": hookBlock(bin)}, "", "  ")
+		b, _ := json.MarshalIndent(map[string]any{"hooks": hookBlockFor(ag, bin)}, "", "  ")
 		fmt.Fprintln(out, string(b))
 		return nil
 	}
@@ -59,9 +101,9 @@ func setupClaude(args []string, in io.Reader, out io.Writer) error {
 	var updated []byte
 	var changed []string
 	if *remove {
-		updated, changed, err = removeHooks(old)
+		updated, changed, err = removeHooksFor(ag, old)
 	} else {
-		updated, changed, err = addHooks(old, bin)
+		updated, changed, err = addHooksFor(ag, old, bin)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -86,12 +128,15 @@ func setupClaude(args []string, in io.Reader, out io.Writer) error {
 	fmt.Fprintf(out, "%s Trackside hooks in %s\n", verb, path)
 	fmt.Fprintf(out, "  events:  %s\n", strings.Join(changed, ", "))
 	if !*remove {
-		fmt.Fprintf(out, "  command: '%s' hook claude   (runs in the background; never blocks or changes Claude)\n", bin)
+		fmt.Fprintf(out, "  command: '%s' %s   (runs in the background; never blocks or changes %s)\n", bin, ag.marker(), ag.short)
 		fmt.Fprintf(out, "  records: session id, folder name, tool name and a short label (file name or command's first word)\n")
-		fmt.Fprintf(out, "           — never your prompts, commands, file contents or Claude's replies.\n")
+		fmt.Fprintf(out, "           — never your prompts, commands, file contents or %s's replies.\n", ag.short)
 	}
 	if len(old) > 0 {
 		fmt.Fprintf(out, "  backup:  %s\n", backupPath(path))
+	}
+	if note := ag.note(path); note != "" && !*remove {
+		fmt.Fprintf(out, "  note:    %s\n", note)
 	}
 	if !*yes {
 		fmt.Fprint(out, "Save these changes? [y/N] ")
@@ -117,7 +162,7 @@ func setupClaude(args []string, in io.Reader, out io.Writer) error {
 	if *remove {
 		fmt.Fprintln(out, "Done. Trackside's hooks are gone.")
 	} else {
-		fmt.Fprintln(out, "Done. Start (or restart) Claude Code; it will appear in Trackside as a new line.")
+		fmt.Fprintln(out, "Done. "+ag.after)
 	}
 	return nil
 }
@@ -185,10 +230,10 @@ func hookEntry(bin, event string) map[string]any {
 	return map[string]any{"hooks": []any{h}}
 }
 
-func hookBlock(bin string) map[string]any {
+func hookBlockFor(ag hookAgent, bin string) map[string]any {
 	m := map[string]any{}
-	for _, ev := range claudeEvents {
-		m[ev] = []any{hookEntry(bin, ev)}
+	for _, ev := range ag.events {
+		m[ev] = []any{ag.entry(bin, ev)}
 	}
 	return m
 }
@@ -265,15 +310,19 @@ func set(obj []kv, key string, val json.RawMessage) []kv {
 	return append(obj, kv{key, val})
 }
 
-// isOurs reports whether a hook command runs Trackside's adapter — both
-// the trackside binary and "hook claude", so another tool's hook can't match.
-func isOurs(cmd []byte) bool {
-	return bytes.Contains(cmd, []byte(hookMarker)) && bytes.Contains(cmd, []byte("trackside"))
+// isOurs reports whether a hook command runs Trackside's Claude Code adapter.
+func isOurs(cmd []byte) bool { return isOursFor(claudeAgent, cmd) }
+
+// isOursFor reports whether a hook command runs Trackside's adapter for this
+// agent — both the trackside binary and "hook <agent>", so another tool's
+// hook can't match.
+func isOursFor(ag hookAgent, cmd []byte) bool {
+	return bytes.Contains(cmd, []byte(ag.marker())) && bytes.Contains(cmd, []byte("trackside"))
 }
 
 // withoutOurs returns a matcher group with Trackside's handlers taken out,
 // and whether anything is left in it. Other handlers in the same group stay.
-func withoutOurs(group json.RawMessage) (json.RawMessage, bool, bool) {
+func withoutOurs(ag hookAgent, group json.RawMessage) (json.RawMessage, bool, bool) {
 	var g map[string]any
 	if json.Unmarshal(group, &g) != nil {
 		return group, true, false
@@ -283,7 +332,7 @@ func withoutOurs(group json.RawMessage) (json.RawMessage, bool, bool) {
 	for _, h := range hs {
 		m, _ := h.(map[string]any)
 		cmd, _ := m["command"].(string)
-		if !isOurs([]byte(cmd)) {
+		if !isOursFor(ag, []byte(cmd)) {
 			keep = append(keep, h)
 		}
 	}
@@ -298,9 +347,15 @@ func withoutOurs(group json.RawMessage) (json.RawMessage, bool, bool) {
 	return b, true, true
 }
 
-// addHooks returns the settings with Trackside's hook added to each event
-// that doesn't have it yet, and which events changed.
+// addHooks adds Trackside's Claude Code hooks (see addHooksFor).
 func addHooks(data []byte, bin string) ([]byte, []string, error) {
+	return addHooksFor(claudeAgent, data, bin)
+}
+
+// addHooksFor returns the settings with Trackside's hook added to each event
+// that doesn't have it yet, and which events changed. An entry that's already
+// there is left exactly as it is (Codex trusts hooks by their exact text).
+func addHooksFor(ag hookAgent, data []byte, bin string) ([]byte, []string, error) {
 	root, err := parseObject(data)
 	if err != nil {
 		return nil, nil, err
@@ -311,7 +366,7 @@ func addHooks(data []byte, bin string) ([]byte, []string, error) {
 		return nil, nil, fmt.Errorf("hooks: %w", err)
 	}
 	var changed []string
-	for _, ev := range claudeEvents {
+	for _, ev := range ag.events {
 		var groups []json.RawMessage
 		if raw, _ := get(hooks, ev); raw != nil {
 			if err := json.Unmarshal(raw, &groups); err != nil {
@@ -320,12 +375,12 @@ func addHooks(data []byte, bin string) ([]byte, []string, error) {
 		}
 		found := false
 		for _, g := range groups {
-			found = found || isOurs(g)
+			found = found || isOursFor(ag, g)
 		}
 		if found {
 			continue
 		}
-		entry, _ := json.Marshal(hookEntry(bin, ev))
+		entry, _ := json.Marshal(ag.entry(bin, ev))
 		groups = append(groups, entry)
 		arr, _ := json.Marshal(groups)
 		hooks = set(hooks, ev, arr)
@@ -338,9 +393,13 @@ func addHooks(data []byte, bin string) ([]byte, []string, error) {
 	return encodeObject(root), changed, nil
 }
 
-// removeHooks takes out every hook entry that runs Trackside, dropping
-// events and the hooks setting itself only if Trackside was all they held.
-func removeHooks(data []byte) ([]byte, []string, error) {
+// removeHooks takes out Trackside's Claude Code hooks (see removeHooksFor).
+func removeHooks(data []byte) ([]byte, []string, error) { return removeHooksFor(claudeAgent, data) }
+
+// removeHooksFor takes out every hook entry that runs Trackside's adapter for
+// this agent, dropping events and the hooks setting itself only if Trackside
+// was all they held.
+func removeHooksFor(ag hookAgent, data []byte) ([]byte, []string, error) {
 	root, err := parseObject(data)
 	if err != nil {
 		return nil, nil, err
@@ -363,7 +422,7 @@ func removeHooks(data []byte) ([]byte, []string, error) {
 		}
 		touched := false
 		for _, g := range groups {
-			rest, left, changedGroup := withoutOurs(g)
+			rest, left, changedGroup := withoutOurs(ag, g)
 			touched = touched || changedGroup
 			if left {
 				keep = append(keep, rest)
@@ -390,8 +449,21 @@ func removeHooks(data []byte) ([]byte, []string, error) {
 
 // hooksInstalled reports whether the user's Claude Code settings already
 // run Trackside (for the Connect screen).
-func hooksInstalled() bool {
+func hooksInstalled() bool { return claudeAgent.installed() }
+
+// installed reports whether the agent's user-wide settings file names
+// Trackside's hooks. (For Codex that doesn't mean they're trusted yet.)
+func (ag hookAgent) installed() bool {
 	home, _ := os.UserHomeDir()
-	b, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
-	return err == nil && isOurs(b)
+	b, err := os.ReadFile(ag.userFile(home))
+	return err == nil && isOursFor(ag, b)
+}
+
+// note is anything worth knowing before saving: so far only Codex's warning
+// about hooks defined in two formats in one folder.
+func (ag hookAgent) note(path string) string {
+	if ag.name != "codex" {
+		return ""
+	}
+	return codexTOMLNote(filepath.Join(filepath.Dir(path), "config.toml"))
 }

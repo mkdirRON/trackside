@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -67,6 +68,52 @@ wait:
 		}
 	}
 	return bytes.Contains(got, []byte("i=32;OK")), bytes.Contains(got, []byte("i=31;OK"))
+}
+
+var cellSizeReply = regexp.MustCompile(`\x1b\[6;(\d+);(\d+)t`)
+
+// queryCellSize asks the terminal how big one character cell is, in pixels
+// (CSI 16 t), with the usual "\x1b[c" after it so we know when to stop
+// waiting. The window's pixel size alone isn't enough: Ghostty's includes the
+// padding around the text, so dividing it by the columns makes every cell a
+// fraction too big, and images placed by cell drift off the map.
+func queryCellSize(w *bufio.Writer, in <-chan []byte) (cw, ch int, ok bool) {
+	w.WriteString("\x1b[16t\x1b[c")
+	if w.Flush() != nil {
+		return 0, 0, false
+	}
+	var got []byte
+	deadline := time.After(500 * time.Millisecond)
+	for {
+		select {
+		case b, open := <-in:
+			if !open {
+				return 0, 0, false
+			}
+			got = append(got, b...)
+			if !da1Reply.Match(got) {
+				continue
+			}
+			if m := cellSizeReply.FindSubmatch(got); m != nil {
+				ch, _ = strconv.Atoi(string(m[1]))
+				cw, _ = strconv.Atoi(string(m[2]))
+				return cw, ch, cw > 0 && ch > 0
+			}
+			return 0, 0, false
+		case <-deadline:
+			return 0, 0, false
+		}
+	}
+}
+
+// cellSize is the size of a cell in pixels: what the terminal said, if that
+// fits the window, else the window shared between the cells and rounded down
+// (cells are whole pixels; padding is what's left over).
+func cellSize(xp, yp float64, cols, rows, saidW, saidH int) (float64, float64) {
+	if saidW > 0 && saidH > 0 && float64(saidW*cols) <= xp+0.5 && float64(saidH*rows) <= yp+0.5 {
+		return float64(saidW), float64(saidH)
+	}
+	return math.Max(1, math.Floor(xp/float64(cols))), math.Max(1, math.Floor(yp/float64(rows)))
 }
 
 type tempFile struct {

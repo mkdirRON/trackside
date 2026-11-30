@@ -71,9 +71,10 @@ func TestClaudeNameIsTheFolder(t *testing.T) {
 	if e.Name != "trackside" {
 		t.Fatalf("name %q", e.Name)
 	}
-	e, _ = claudeEvent(payload(t, `{"hook_event_name":"SessionStart","session_id":"s","cwd":"/x","session_title":"Fix login bug"}`), time.Now())
-	if e.Name != "Fix login bug" {
-		t.Fatalf("name %q", e.Name)
+	// A session's title is a summary of the conversation: it never names the line.
+	e, _ = claudeEvent(payload(t, `{"hook_event_name":"UserPromptSubmit","session_id":"s","cwd":"/x/shop","session_title":"Fix secret login bug"}`), time.Now())
+	if e.Name != "shop" {
+		t.Fatalf("name %q, want the folder", e.Name)
 	}
 }
 

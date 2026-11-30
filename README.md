@@ -3,18 +3,18 @@
 Watch your AI agents run like trains. Each agent is a line on a subway map in
 your terminal, and its train moves as the agent works.
 
-![Trackside showing eight agents, one waiting for approval](docs/trackside.png)
+![Trackside showing eight agents: most working, one waiting for approval, one resting and one disconnected](docs/trackside.png)
 
-Trackside is early. It works with Claude Code today, and anything else that
-can run a command can join through `trackside emit`. It has been tested on
-macOS in Ghostty.
+Trackside is early. It works with Claude Code and Codex, and anything else
+that can run a command can join through `trackside emit`. It has been tested
+on macOS in Ghostty.
 
 ## Reading the map
 
 | On the map | Means |
 | --- | --- |
-| A solid line with an outlined train | An agent is connected and resting |
-| The train fills in and moves one station per step | The agent is working (a step is one tool call) |
+| A pale line with an outlined train | An agent is connected and resting |
+| The line in full colour, its train filled in and moving one station per step | The agent is working (a step is one tool call) |
 | Candy-cane stripes crawl along the line | The agent is waiting for you to approve something |
 | A dashed line with no train | The agent disconnected. Its line is kept for 15 minutes, so it comes back to the same one |
 | A faint dotted line | A free line, with no agent on it |
@@ -41,8 +41,9 @@ go build -o trackside .
 ./trackside
 ```
 
-If any agent is connected, Trackside opens on the live map. If none are, it
-opens on a menu over a running demo. To go straight to the demo:
+Trackside opens on its menu. Behind it is your live map, dimmed, when agents
+are connected, or a running demo when none are. Press Enter to open the live
+map. To go straight to the demo instead:
 
 ```bash
 ./trackside -demo
@@ -68,16 +69,32 @@ Then start Claude Code in any folder. Each session gets its own line.
 - **Take them out again:** add `-remove` (with the same `-project`, if you
   used one).
 
-### What the hooks record
+## Connect Codex
+
+```bash
+./trackside setup codex
+```
+
+This adds Trackside's hooks to `~/.codex/hooks.json` (or `$CODEX_HOME`), in
+the same careful way as for Claude Code. Then:
+
+1. Open Codex and run `/hooks`. Codex skips new hooks until you review and
+   trust them there, and it asks again if they ever change.
+2. Start Codex in any folder. Each session gets its own line.
+
+`-project DIR`, `-print` and `-remove` work as they do for Claude Code. With
+`-project`, the hooks go in `DIR/.codex/hooks.json`, which Codex reads only in
+a project you've trusted.
+
+## What the hooks record
 
 For each event, only:
-- Claude Code's session ID and process ID.
-- The agent's name: the session's title if Claude Code sends one, otherwise
-  the folder's name.
+- The agent's session ID and process ID.
+- The agent's name: the name of the folder it runs in.
 - The tool's name, plus a short label: a file's name, a command's first word,
   or a website's host.
 
-Never your prompts, commands, file contents or Claude's replies.
+Never your prompts, commands, file contents or the agent's replies.
 
 Events are appended to `~/.trackside/events.jsonl`, which only your user can
 read, and the file is rotated at 4 MB. The hooks run in the background, print
@@ -149,6 +166,8 @@ demo.
 **Environment variables:**
 - `TRACKSIDE_DEBUG=1` logs which fields each hook received, and which process
   was picked, to `~/.trackside/hook-keys.log`. It never logs the values.
+  (Codex's hooks run in its background process, which doesn't see variables
+  you set when starting a Codex window.)
 - `TRACKSIDE_FONT=terminal` turns off Helvetica and uses the terminal's font.
 
 ## How it works
@@ -169,7 +188,8 @@ images, made once and then only moved, so a frame costs about a millisecond.
 | `scene.go` | The map: lines, stations, river and parks |
 | `live.go` | Agent states, and how events move the trains |
 | `events.go`, `emit.go` | The events file and the `emit` command |
-| `claude.go`, `setup.go` | The Claude Code hooks, and setting them up |
+| `claude.go`, `codex.go` | The Claude Code and Codex hooks |
+| `setup.go` | Adding and removing hooks in an agent's settings |
 | `render.go`, `raster.go` | Drawing the map, in pixels and in braille |
 | `stripes.go` | Candy-cane stripes for agents waiting for approval |
 | `font.go`, `text.go` | Text in Helvetica Neue Condensed |
@@ -182,6 +202,11 @@ Run the tests with `go test ./...`.
 
 - If you press Esc while Claude is replying, Claude Code doesn't report it.
   The train can keep showing "working" for up to about a minute, until Claude
-  reports that it's idle.
+  reports that it's idle. (Codex does report it.)
+- Codex runs its hooks in a background process that its windows share, so
+  Trackside relies on Codex saying goodbye when a window closes. It does on a
+  normal quit, but it sometimes also closes an idle session behind a window
+  that's still open. That line shows as disconnected until your next prompt,
+  when it comes back as *reconnected*.
 - The menu card still uses the terminal's font.
-- So far tested only with Claude Code, in Ghostty on macOS.
+- So far tested only in Ghostty on macOS.

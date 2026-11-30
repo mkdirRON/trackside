@@ -6,10 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-// Screens. Trackside opens on the menu, with the demo running dimmed behind
-// it. Once agents can really connect, it should open straight on the map
-// whenever any are connected and keep the menu for when none are, so the
-// menu never stands between someone and agents that are already running.
+// Screens. Trackside always opens on the menu. Behind it, dimmed, is the live
+// map when agents are on it, or else the running demo. The first item opens
+// the live map and says how many agents are connected, so it's one keypress
+// away.
 const (
 	screenMenu    = "menu"
 	screenConnect = "connect"
@@ -132,23 +132,31 @@ func (a *App) panel(th Theme) []label {
 	case screenConnect:
 		add("Connect an agent", text+bold+"Connect an agent")
 		add("", "")
-		status := "Claude Code: not set up yet"
-		if hooksInstalled() {
-			status = "Claude Code: set up"
-		}
-		if a.live != nil {
-			if _, n := a.live.Agents(); n > 0 {
-				status += fmt.Sprintf(" · %d connected", n)
+		for _, ag := range []struct {
+			hookAgent
+			source string
+		}{{claudeAgent, "claude-code"}, {codexAgent, "codex"}} {
+			status := ag.product + ": not set up yet"
+			n := a.live.ConnectedFrom(ag.source)
+			switch {
+			case n > 0:
+				status = fmt.Sprintf("%s: set up · %d connected", ag.product, n)
+			case ag.installed() && ag.name == "codex": // in the file, but maybe not trusted yet
+				status = "Codex: hooks added (trust them with /hooks)"
+			case ag.installed():
+				status = ag.product + ": set up"
 			}
+			add(status, fgSeq(a.sc.Lines[1].Color)+bold+status)
 		}
-		add(status, fgSeq(a.sc.Lines[1].Color)+bold+status)
 		add("", "")
 		for _, s := range []string{
 			"1. In a terminal, in the Trackside folder, run",
-			"     ./trackside setup claude",
-			"   It shows the change to your Claude Code",
+			"     ./trackside setup claude   (or codex)",
+			"   It shows the change to the agent's",
 			"   settings and asks before saving it.",
-			"2. Start Claude Code in any folder. Each",
+			"2. Codex only: run /hooks in Codex and trust",
+			"   Trackside's hooks.",
+			"3. Start the agent in any folder. Each",
 			"   session gets its own line on the map.",
 		} {
 			add(s, text+s)

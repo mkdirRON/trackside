@@ -270,7 +270,10 @@ func (c *Canvas) Ring(cx, cy, r, w float64, col RGB, alpha float32) {
 }
 
 // Blit paints canvas o on top of c with o's top-left corner at (x, y).
-func (c *Canvas) Blit(o *Canvas, x, y int) {
+func (c *Canvas) Blit(o *Canvas, x, y int) { c.BlitAlpha(o, x, y, 1) }
+
+// BlitAlpha is Blit with o faded to opacity f.
+func (c *Canvas) BlitAlpha(o *Canvas, x, y int, f float32) {
 	for oy := 0; oy < o.H; oy++ {
 		cy := y + oy
 		if cy < 0 || cy >= c.H {
@@ -282,14 +285,14 @@ func (c *Canvas) Blit(o *Canvas, x, y int) {
 				continue
 			}
 			i, j := (cy*c.W+cx)*4, (oy*o.W+ox)*4
-			a := o.Pix[j+3]
+			a := o.Pix[j+3] * f
 			if a == 0 {
 				continue
 			}
 			ia := 1 - a
-			c.Pix[i] = c.Pix[i]*ia + o.Pix[j]
-			c.Pix[i+1] = c.Pix[i+1]*ia + o.Pix[j+1]
-			c.Pix[i+2] = c.Pix[i+2]*ia + o.Pix[j+2]
+			c.Pix[i] = c.Pix[i]*ia + o.Pix[j]*f
+			c.Pix[i+1] = c.Pix[i+1]*ia + o.Pix[j+1]*f
+			c.Pix[i+2] = c.Pix[i+2]*ia + o.Pix[j+2]*f
 			c.Pix[i+3] = c.Pix[i+3]*ia + a
 		}
 	}

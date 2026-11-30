@@ -190,3 +190,23 @@ func TestDemoShowsEveryState(t *testing.T) {
 		}
 	}
 }
+
+// Codex runs every window's sessions in one shared process. A /clear in one
+// window starts a new session there, and must not take over a line that
+// belongs to another window.
+func TestClearInASharedProcessGetsItsOwnLine(t *testing.T) {
+	sc := NewScene()
+	for _, id := range []string{"win1", "win2"} {
+		sc.Apply(Event{Source: "codex", Agent: id, Name: id, PID: 900, Kind: KindPrompt})
+	}
+	sc.Apply(Event{Source: "codex", Agent: "win1-cleared", Name: "win1", PID: 900, Kind: KindHello, Reason: "clear"})
+	keys := map[string]bool{}
+	for _, tr := range sc.Trains {
+		if tr.Agent != nil {
+			keys[tr.Agent.Key] = true
+		}
+	}
+	if !keys["codex:win1"] || !keys["codex:win2"] || !keys["codex:win1-cleared"] {
+		t.Fatalf("each session should keep its own line; lines carry %v", keys)
+	}
+}

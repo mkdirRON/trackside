@@ -130,6 +130,7 @@ type Renderer struct {
 	Dim         float32               // 0..1: fade everything toward the background (menu screens)
 	Styles      []string              // the line styles this map was drawn with
 	stripeCache map[*Line]*stripeGeom // striped lines, worked out when first needed
+	litCache    map[*Line]*litLine    // lit lines, for braille and snapshots
 }
 
 // stationInUse reports whether a line that isn't free passes through s.
@@ -187,9 +188,10 @@ func (sc *Scene) LineStyles() []string {
 }
 
 // NewRenderer draws the static map. styles says, per line, whether it is in
-// service (solid, glowing), suspended (its agent disconnected: dashed, like
-// a suspended service on a transit map) or free (no agent: a faint dashed
-// "future line"). nil means every line is in service.
+// service (an agent is on it: solid, and pale until the agent works),
+// suspended (its agent disconnected: dashed, like a suspended service on a
+// transit map) or free (no agent: a faint dashed "future line"). nil means
+// every line is in service.
 func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Renderer {
 	r := &Renderer{W: w, H: h, V: fitView(w, h), St: st, Th: th, Map: NewCanvas(w, h), Ink: NewCanvas(w, h), Styles: styles}
 	r.spans(sc)
@@ -256,17 +258,12 @@ func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Rend
 		}
 	}
 
-	// Bloom: a whisper for the shoreline and boulevards, a real glow for the
-	// agent lines.
+	// Bloom: a whisper for the shoreline and boulevards. An agent line's own
+	// glow is drawn with the line while its agent works (see lit.go).
 	if st.GlowW > 0 && th.Glow > 0 {
 		glow.CopyFrom(tmp)
 		stroke(glow, sc.Roads, 2.5, th.Road, th.BaseAlpha)
 		glow.Fade(th.BaseGlow / th.Glow) // the final fade below brings this to BaseGlow
-		for i, ln := range sc.Lines {
-			if style(i) == "service" {
-				glow.Stroke(r.LinePts(ln), k*st.GlowW, ln.Color, 1, Dash{})
-			}
-		}
 		glow.Blur(max(1, int(k*st.GlowBlur)), 3)
 		glow.Fade(th.Glow)
 		r.Map.Over(glow)
@@ -274,63 +271,18 @@ func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Rend
 	r.Map.Over(tmp)
 	stroke(r.Map, sc.Roads, 0, th.Road, 0.6*th.BaseAlpha) // boulevards cross the river as bridges
 
-	// lineColor is a line's colour for its style: full in service, faded
-	// when suspended, faint when free.
-	lineColor := func(i int) RGB {
-		switch style(i) {
-		case "suspended":
-			return sc.Lines[i].Color.Mix(th.Paper, 0.35)
-		case "free":
-			return sc.Lines[i].Color.Mix(th.Paper, 0.78)
-		}
-		return sc.Lines[i].Color
-	}
+	// Agent lines: pale while their agents rest. A working agent's line is
+	// lit on top of its pale one, in full colour.
 	for i, ln := range sc.Lines {
-		pts := r.LinePts(ln)
-		col := lineColor(i)
-		// across draws a short bar across the line at s, len world units long.
-		across := func(s, length, width float64, col RGB) {
-			p, ang := ln.Path.At(s)
-			q := r.V.P(p)
-			d := Pt{-math.Sin(ang), math.Cos(ang)}.Mul(k * length / 2)
-			r.Ink.Stroke([]Pt{q.Sub(d), q.Add(d)}, k*width, col, 1, Dash{})
-		}
-		switch style(i) {
-		case "service":
-			r.Ink.Stroke(pts, k*st.Line, col, 1, Dash{})
-			if th.Tube && st.GlowW > 0 {
-				r.Ink.Stroke(pts, math.Max(1, k*st.Line*0.35), col.Mix(white, 0.6), 0.7, Dash{})
-			}
-			if ln.Ext != nil {
-				r.Ink.Stroke(r.V.Ps(ln.Ext.Pts), k*st.Line*0.6, col.Mix(th.Paper, 0.4), 1, Dash{On: k * 6, Off: k * 5})
-			}
-		case "suspended":
-			r.Ink.Stroke(pts, k*st.Line, col, 1, Dash{On: k * 5, Off: k * 4})
-		default: // free
-			r.Ink.Stroke(pts, math.Max(1, k*st.Line*0.6), col, 1, Dash{On: k * 3, Off: k * 5})
-		}
-		for _, s := range r.Span[ln] { // terminus bars where the line ends
-			across(s, st.Line+5, math.Max(1.6, st.Line*0.55), col)
-		}
+		r.drawLine(r.Ink, ln, style(i), r.lineColor(sc, i, style(i)), Pt{})
 	}
 	for _, s := range sc.Stations {
-		p := r.V.P(s.P)
 		if !s.Interchange && s.Line != nil { // subway-map tick in the line's colour
-			r.Ink.Stroke([]Pt{p, r.V.P(st.TickTip(s))}, k*st.TickW, lineColor(lineOf[s.Line]), 1, Dash{})
+			i := lineOf[s.Line]
+			r.drawTick(r.Ink, s, r.lineColor(sc, i, style(i)), Pt{})
 			continue
 		}
-		rad, edge := st.Station, st.StationEdge
-		if s.Interchange {
-			rad, edge = st.Inter, st.InterEdge
-		}
-		ring := th.Ink
-		if !r.stationInUse(sc, s) { // only free lines pass through: keep it faint
-			ring = th.Ink.Mix(th.Paper, 0.75)
-		}
-		if st.Filled {
-			r.Ink.Disc(p.X, p.Y, k*rad, th.StationFill, 1)
-		}
-		r.Ink.Ring(p.X, p.Y, k*rad, k*edge, ring, 1)
+		r.drawCircle(r.Ink, s, r.stationInUse(sc, s), Pt{})
 	}
 	return r
 }
@@ -492,6 +444,12 @@ func (r *Renderer) Composite(sc *Scene, withMap bool) *Canvas {
 	} else {
 		c.CopyFrom(r.Ink)
 	}
+	for i, t := range sc.Trains { // working agents' lines, lit over their pale ones
+		if lv := litLevel(t); lv > 0 {
+			l := r.lit(sc, i)
+			c.BlitAlpha(l.c, l.x0, l.y0, float32(lv)/(fillLevels-1))
+		}
+	}
 	for _, t := range sc.Trains { // candy-cane stripes on lines waiting for approval
 		if t.Shown() && t.Held() {
 			g := r.stripes(sc, t.Line)
@@ -624,4 +582,90 @@ func drawMarkerRing(c *Canvas, cx, cy, d float64, col, fill RGB) {
 	c.Disc(cx, cy, m-0.5, fill, 1)
 	w := math.Max(1.5, d*0.13)
 	c.Ring(cx, cy, m-0.5-w/2, w, col, 1)
+}
+
+// Line colours. A resting agent's line is solid but pale; a working one is
+// lit in full colour on top (see lit.go). Disconnected lines are paler still,
+// and dashed; free lines are faint.
+const (
+	restPale      = 0.55
+	suspendedPale = 0.62
+	freePale      = 0.78
+)
+
+// lineColor is line i's colour when drawn in a style: "service" (resting),
+// "lit" (working), "suspended" or "free".
+func (r *Renderer) lineColor(sc *Scene, i int, style string) RGB {
+	c := sc.Lines[i].Color
+	switch style {
+	case "lit":
+		return c
+	case "suspended":
+		return c.Mix(r.Th.Paper, suspendedPale)
+	case "free":
+		return c.Mix(r.Th.Paper, freePale)
+	}
+	return c.Mix(r.Th.Paper, restPale)
+}
+
+// shifted is pts moved by -off: canvas pixels for a canvas whose top-left
+// corner sits at off on the map.
+func shifted(pts []Pt, off Pt) []Pt {
+	out := make([]Pt, len(pts))
+	for i, p := range pts {
+		out[i] = p.Sub(off)
+	}
+	return out
+}
+
+// drawLine draws one agent line (its track, extension and terminus bars, not
+// its stations) into c, whose top-left corner sits at off on the map.
+func (r *Renderer) drawLine(c *Canvas, ln *Line, style string, col RGB, off Pt) {
+	k, st := r.V.K, r.St
+	pts := shifted(r.LinePts(ln), off)
+	switch style {
+	case "service", "lit":
+		c.Stroke(pts, k*st.Line, col, 1, Dash{})
+		if r.Th.Tube && st.GlowW > 0 {
+			c.Stroke(pts, math.Max(1, k*st.Line*0.35), col.Mix(white, 0.6), 0.7, Dash{})
+		}
+		if ln.Ext != nil {
+			c.Stroke(shifted(r.V.Ps(ln.Ext.Pts), off), k*st.Line*0.6, col.Mix(r.Th.Paper, 0.4), 1, Dash{On: k * 6, Off: k * 5})
+		}
+	case "suspended":
+		c.Stroke(pts, k*st.Line, col, 1, Dash{On: k * 5, Off: k * 4})
+	default: // free
+		c.Stroke(pts, math.Max(1, k*st.Line*0.6), col, 1, Dash{On: k * 3, Off: k * 5})
+	}
+	for _, s := range r.Span[ln] { // terminus bars where the line ends
+		p, ang := ln.Path.At(s)
+		q := r.V.P(p).Sub(off)
+		d := Pt{-math.Sin(ang), math.Cos(ang)}.Mul(k * (st.Line + 5) / 2)
+		c.Stroke([]Pt{q.Sub(d), q.Add(d)}, k*math.Max(1.6, st.Line*0.55), col, 1, Dash{})
+	}
+}
+
+// drawTick draws a station's subway-map tick.
+func (r *Renderer) drawTick(c *Canvas, s *Station, col RGB, off Pt) {
+	k := r.V.K
+	c.Stroke([]Pt{r.V.P(s.P).Sub(off), r.V.P(r.St.TickTip(s)).Sub(off)}, k*r.St.TickW, col, 1, Dash{})
+}
+
+// drawCircle draws a station circle (an interchange, or a station of no
+// single line). inUse is false when only free lines pass: then it's faint.
+func (r *Renderer) drawCircle(c *Canvas, s *Station, inUse bool, off Pt) {
+	k, st := r.V.K, r.St
+	p := r.V.P(s.P).Sub(off)
+	rad, edge := st.Station, st.StationEdge
+	if s.Interchange {
+		rad, edge = st.Inter, st.InterEdge
+	}
+	ring := r.Th.Ink
+	if !inUse {
+		ring = r.Th.Ink.Mix(r.Th.Paper, 0.75)
+	}
+	if st.Filled {
+		c.Disc(p.X, p.Y, k*rad, r.Th.StationFill, 1)
+	}
+	c.Ring(p.X, p.Y, k*rad, k*edge, ring, 1)
 }

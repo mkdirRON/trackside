@@ -28,7 +28,34 @@ func (a *App) menuItems() []string {
 			live = fmt.Sprintf("Live map · %d agents connected", n)
 		}
 	}
-	return []string{live, "Connect an agent", "Watch the demo", "Quit"}
+	return []string{live, "Connect an agent", "Watch the demo", a.displayItem(), "Quit"}
+}
+
+// displayItem says how the map is drawn, and switches it when chosen:
+// pixels (images, in terminals with the Kitty graphics protocol, such as
+// Ghostty and Kitty) or braille (text, which works anywhere).
+func (a *App) displayItem() string {
+	switch {
+	case !a.canPixel:
+		return "Display: braille (no image support here)"
+	case a.mode == "pixel":
+		return "Display: pixels · enter for braille"
+	}
+	return "Display: braille · enter for pixels"
+}
+
+// switchDisplay flips between pixels and braille, when pixels are possible.
+func (a *App) switchDisplay() bool {
+	switch {
+	case a.mode == "pixel":
+		a.mode = "braille"
+	case a.canPixel:
+		a.mode = "pixel"
+	default:
+		return false
+	}
+	a.autoBraille = false // a choice, not a fallback
+	return true
 }
 
 // dimFor is how far the map fades toward the background on each screen.
@@ -142,9 +169,11 @@ func (a *App) menuKey(key string) (quit, relayout bool) {
 		a.sel = (a.sel + n - 1) % n
 	case "down", "j":
 		a.sel = (a.sel + 1) % n
-	case "1", "2", "3", "4":
-		a.sel = int(key[0] - '1')
-		return a.open()
+	case "1", "2", "3", "4", "5":
+		if i := int(key[0] - '1'); i < n {
+			a.sel = i
+			return a.open()
+		}
 	case "enter":
 		return a.open()
 	}
@@ -162,6 +191,8 @@ func (a *App) open() (quit, relayout bool) {
 		a.screen, a.sc = screenMap, a.demo
 		return false, true
 	case 3:
+		return false, a.switchDisplay()
+	case 4:
 		return true, false
 	}
 	return false, false

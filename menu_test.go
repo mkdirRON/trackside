@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -115,5 +116,36 @@ func TestKeyStream(t *testing.T) {
 	// Ordinary typing goes straight through.
 	if k := ks.feed([]byte("q"), now); !reflect.DeepEqual(k, []string{"q"}) {
 		t.Fatalf("typing: %q", k)
+	}
+}
+
+// Display on the menu switches between pixels and braille, but only when
+// the terminal can show images.
+func TestDisplayItem(t *testing.T) {
+	a := newTestApp()
+	a.mode, a.canPixel = "pixel", true
+	a.sel = 3
+	if items := a.menuItems(); !strings.HasPrefix(items[3], "Display: pixels") {
+		t.Fatalf("item 4 is %q", items[3])
+	}
+	if quit, relayout := a.menuKey("enter"); quit || !relayout || a.mode != "braille" {
+		t.Fatalf("enter on Display: quit=%v relayout=%v mode=%s", quit, relayout, a.mode)
+	}
+	a.menuKey("4")
+	if a.mode != "pixel" {
+		t.Fatalf("4 should switch back to pixels, mode=%s", a.mode)
+	}
+	if quit, _ := a.menuKey("5"); !quit {
+		t.Fatal("5 is Quit")
+	}
+
+	b := newTestApp()
+	b.mode, b.canPixel = "braille", false
+	b.sel = 3
+	if _, relayout := b.menuKey("enter"); relayout || b.mode != "braille" {
+		t.Fatal("without image support, Display can't switch to pixels")
+	}
+	if !strings.Contains(b.menuItems()[3], "no image support") {
+		t.Errorf("item 4 should say why: %q", b.menuItems()[3])
 	}
 }

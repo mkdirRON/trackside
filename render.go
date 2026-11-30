@@ -195,7 +195,12 @@ func (sc *Scene) LineStyles() []string {
 // transit map) or free (no agent: a faint dashed "future line"). nil means
 // every line is in service.
 func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Renderer {
-	r := &Renderer{W: w, H: h, V: fitView(w, h), St: st, Th: th, Map: NewCanvas(w, h), Ink: NewCanvas(w, h), Styles: styles}
+	v := fitView(w, h)
+	if st.InkTrains { // braille: a line thinner than a dot can fall between two rows of dots and vanish
+		st.Line = math.Max(st.Line, 1.3/v.K)
+		st.TickW = math.Max(st.TickW, 1.1/v.K)
+	}
+	r := &Renderer{W: w, H: h, V: v, St: st, Th: th, Map: NewCanvas(w, h), Ink: NewCanvas(w, h), Styles: styles}
 	r.spans(sc)
 	k := r.V.K
 	style := func(i int) string {

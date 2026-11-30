@@ -83,7 +83,7 @@ func main() {
 
 	var err error
 	if *snap != "" {
-		err = snapshot(themes[*theme], *snap, *size, *snapCell, *snapScreen, *snapAt, *calm)
+		err = snapshot(*theme, *mode, *snap, *size, *snapCell, *snapScreen, *snapAt, *calm)
 	} else {
 		err = run(*demo, *calm, *mode, *theme, *fps, *inline)
 	}
@@ -322,13 +322,7 @@ func (a *App) handleKey(key string) (quit, relayout bool) {
 		a.theme = nextTheme(a.theme)
 		return false, true
 	case key == "m":
-		if a.mode == "pixel" {
-			a.mode = "braille"
-		} else if a.canPixel {
-			a.mode = "pixel"
-		}
-		a.autoBraille = false // a choice, not a fallback
-		return false, true
+		return false, a.switchDisplay()
 	case a.screen != screenMap:
 		return a.menuKey(key)
 	case key == "esc":
@@ -864,9 +858,10 @@ var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 // snapshot renders the demo `at` seconds in (or, with TRACKSIDE_SNAPSHOT=live,
 // the live map from the events file) to a file, for checking the look
 // without a terminal.
-func snapshot(th Theme, path, size, cell, screen string, at float64, calm bool) error {
+func snapshot(theme, mode, path, size, cell, screen string, at float64, calm bool) error {
+	th := themes[theme]
 	sc, live := NewScene(), NewScene()
-	app := &App{sc: sc, demo: sc, live: live, screen: screen}
+	app := &App{sc: sc, demo: sc, live: live, screen: screen, theme: theme}
 	if os.Getenv("TRACKSIDE_SNAPSHOT") == "live" {
 		live.ClearLabels()
 		_, recent := OpenTail(eventsPath(), 12*time.Hour)
@@ -901,26 +896,42 @@ func snapshot(th Theme, path, size, cell, screen string, at float64, calm bool) 
 		if x == 0 {
 			x, y = 1400, 840
 		}
-		// Lay the window out in cells as a terminal would, then draw what
-		// pixel mode shows: the map, stripes and trains, then the text images.
-		// (The menu card is terminal text, so it isn't in the picture.)
+		// Lay the window out in cells as a terminal would.
 		var cw, ch int
 		if _, err := fmt.Sscanf(cell, "%dx%d", &cw, &ch); err != nil || cw < 1 || ch < 1 {
 			return fmt.Errorf("bad -cell %q", cell)
 		}
-		app.mode, app.cellW, app.cellH = "pixel", float64(cw), float64(ch)
 		app.cols, app.rows = x/cw, y/ch
 		app.mapRows = max(app.rows-4, 4)
+		var ty *Type
 		if f := loadFont(); f != nil {
-			app.ty = NewType(f)
+			ty = NewType(f)
 		}
+		if mode == "braille" {
+			// Braille is text: draw a frame exactly as Trackside would to a
+			// terminal (one that can't show images), and replay it on a
+			// pretend one.
+			app.mode, app.k = "braille", &kitty{placed: map[int]int{}}
+			app.r = NewRenderer(sc, app.cols*2, app.mapRows*4, brailleStyle, th, sc.LineStyles())
+			app.r.Dim = dimFor(screen)
+			var out bytes.Buffer
+			bw := bufio.NewWriter(&out)
+			if err := app.draw(bw); err != nil {
+				return err
+			}
+			grid := newTermGrid(app.cols, app.rows, th.Label, th.Paper)
+			grid.Write(out.Bytes())
+			return writePNG(path, grid.Render(ty, cw, ch))
+		}
+		// Pixel mode: the map, stripes and trains, then the text images.
+		// (The menu card is terminal text, so it isn't in the picture.)
+		app.mode, app.cellW, app.cellH, app.ty = "pixel", float64(cw), float64(ch), ty
 		r := NewRenderer(sc, app.cols*cw, app.mapRows*ch, pixelStyle, th, sc.LineStyles())
 		r.Dim = dimFor(screen)
 		app.r = r
 		comp := r.Composite(sc, true)
 		comp.Tint(th.Paper, r.Dim)
-		x, y = r.W, app.rows*ch
-		frame := NewCanvas(x, y)
+		frame := NewCanvas(r.W, app.rows*ch)
 		frame.Fill(th.Paper)
 		copy(frame.Pix, comp.Pix)
 		if app.ty != nil {
@@ -928,18 +939,7 @@ func snapshot(th Theme, path, size, cell, screen string, at float64, calm bool) 
 				frame.Blit(s.draw(), int(s.x), int(s.y))
 			}
 		}
-		rgb := make([]byte, x*y*3)
-		frame.RGB8(rgb)
-		img := image.NewRGBA(image.Rect(0, 0, x, y))
-		for i, j := 0, 0; i < len(rgb); i, j = i+3, j+4 {
-			img.Pix[j], img.Pix[j+1], img.Pix[j+2], img.Pix[j+3] = rgb[i], rgb[i+1], rgb[i+2], 255
-		}
-		f, err := os.Create(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		return png.Encode(f, img)
+		return writePNG(path, frame)
 	}
 	if x == 0 {
 		x, y = 160, 45
@@ -989,4 +989,20 @@ func debugf(format string, args ...any) {
 	}
 	defer f.Close()
 	fmt.Fprintf(f, "%s "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, args...)...)
+}
+
+// writePNG saves an opaque canvas as a PNG file.
+func writePNG(path string, c *Canvas) error {
+	rgb := make([]byte, c.W*c.H*3)
+	c.RGB8(rgb)
+	img := image.NewRGBA(image.Rect(0, 0, c.W, c.H))
+	for i, j := 0, 0; i < len(rgb); i, j = i+3, j+4 {
+		img.Pix[j], img.Pix[j+1], img.Pix[j+2], img.Pix[j+3] = rgb[i], rgb[i+1], rgb[i+2], 255
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return png.Encode(f, img)
 }

@@ -3,7 +3,7 @@
 Watch your AI agents run like trains. Each agent is a line on a subway map in
 your terminal, and its train moves as the agent works.
 
-![Trackside showing eight agents: most working, one waiting for approval, one resting and one disconnected](docs/trackside.png)
+![Trackside in pixel mode, showing eight agents: most working, one waiting for approval, one resting and one disconnected](docs/trackside.png)
 
 Trackside is early. It works with Claude Code and Codex, and anything else
 that can run a command can join through `trackside emit`. It has been tested
@@ -29,12 +29,31 @@ under the map lists every line, and adds a word when something needs saying:
 
 - **Go 1.27 or later**, to build it.
 - **A terminal with the Kitty graphics protocol**, such as Ghostty or Kitty,
-  for the full map. Other terminals get a rougher version drawn in braille
-  characters.
+  for the full map in pixels. Other terminals get a rougher version drawn in
+  braille characters (see [Pixels and braille](#pixels-and-braille)).
 - **macOS** for the map's text in Menlo, the Mac's terminal font, drawn so
   it sits in the map. Elsewhere, and in braille mode, text is ordinary
   terminal text.
 - macOS or Linux.
+
+## Pixels and braille
+
+Trackside draws the map two ways:
+
+- **Pixels**, the full map, in terminals with the Kitty graphics protocol,
+  such as Ghostty and Kitty. The map is drawn as real images at your
+  screen's resolution: smooth lines, trains with windows, and labels that
+  sit in the map.
+- **Braille**, in any other terminal. Each character cell holds a 2 × 4
+  grid of braille dots, so the same map is drawn in dots.
+
+![The same map in braille mode](docs/trackside-braille.png)
+
+Trackside checks what your terminal can do when it starts and picks pixels
+if it can. To switch at any time, choose **Display** on the main menu, or
+press `m`. In braille mode, the box under the map shows `m pixels` whenever
+your terminal can show the pixel map. `-mode pixel` or `-mode braille` picks
+one when you start Trackside.
 
 ## Build and run
 
@@ -140,7 +159,8 @@ secrets out of labels. `trackside emit -help` lists everything.
 | `a` | Approve the demo's waiting agent |
 | `q` | Quit |
 
-On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `4`.
+On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `5`.
+**Display** on the menu switches between pixels and braille too.
 
 ## Options
 
@@ -161,8 +181,8 @@ checking the look):
 ```
 
 That's the demo 8 seconds in, laid out as a 1600 × 952 pixel window with
-16 × 34 pixel character cells. A `.txt` file gives the braille version
-instead. Set `TRACKSIDE_SNAPSHOT=live` to render the live map rather than the
+16 × 34 pixel character cells. Add `-mode braille` for a picture of braille
+mode, or use a `.txt` file to get the braille as text. Set `TRACKSIDE_SNAPSHOT=live` to render the live map rather than the
 demo.
 
 **Environment variables:**

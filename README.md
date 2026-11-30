@@ -19,8 +19,9 @@ on macOS in Ghostty.
 | A dashed line with no train | The agent disconnected. Its line is kept for 15 minutes, so it comes back to the same one |
 | A faint dotted line | A free line, with no agent on it |
 
-Each line is marked with a letter in a coloured ring, in the style of the
-Tokyo Metro, and tagged with what the agent is (its folder's name). The box
+Each line starts with a route bullet, a solid circle in its colour with a
+letter, like a subway map's, and the name of its agent (its folder's name)
+in the line's colour. The box
 under the map lists every line, and adds a word when something needs saying:
 *prompted*, *needs approval*, *disconnected* or *reconnected*.
 
@@ -30,8 +31,9 @@ under the map lists every line, and adds a word when something needs saying:
 - **A terminal with the Kitty graphics protocol**, such as Ghostty or Kitty,
   for the full map. Other terminals get a rougher version drawn in braille
   characters.
-- **macOS** for the map's text in Helvetica Neue Condensed. Elsewhere, and in
-  braille mode, text uses your terminal's font.
+- **macOS** for the map's text in Menlo, the Mac's terminal font, drawn so
+  it sits in the map. Elsewhere, and in braille mode, text is ordinary
+  terminal text.
 - macOS or Linux.
 
 ## Build and run
@@ -168,7 +170,7 @@ demo.
   was picked, to `~/.trackside/hook-keys.log`. It never logs the values.
   (Codex's hooks run in its background process, which doesn't see variables
   you set when starting a Codex window.)
-- `TRACKSIDE_FONT=terminal` turns off Helvetica and uses the terminal's font.
+- `TRACKSIDE_FONT=terminal` draws the map's text as ordinary terminal text.
 
 ## How it works
 
@@ -192,7 +194,7 @@ images, made once and then only moved, so a frame costs about a millisecond.
 | `setup.go` | Adding and removing hooks in an agent's settings |
 | `render.go`, `raster.go` | Drawing the map, in pixels and in braille |
 | `stripes.go` | Candy-cane stripes for agents waiting for approval |
-| `font.go`, `text.go` | Text in Helvetica Neue Condensed |
+| `font.go`, `text.go` | The map's text, route bullets and status box |
 | `terminal.go` | The Kitty graphics protocol |
 | `main.go`, `menu.go`, `demo.go` | The program, its menu, and the demo |
 

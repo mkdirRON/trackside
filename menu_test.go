@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestParseKeys(t *testing.T) {
@@ -66,5 +67,53 @@ func TestMenuCountsConnectedAgents(t *testing.T) {
 	a.live.Apply(Event{Source: "claude-code", Agent: "t", Kind: KindHello})
 	if got := a.menuItems()[0]; got != "Live map · 2 agents connected" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A terminal reply split across two reads must not leak keys: read alone,
+// its tail looks like typing ("t" switches the theme, ESC opens the menu).
+func TestSplitRepliesArentKeys(t *testing.T) {
+	now := time.Now()
+	for _, reads := range [][]string{
+		{"\x1b[6;34;1", "5t"},          // cell size answer
+		{"\x1b[?62;22;5", "2c"},        // device attributes
+		{"\x1b_Gi=3", "1;OK\x1b\\"},    // graphics answer
+		{"\x1b_Gi=31;OK\x1b", "\\"},    // ...cut just before its end
+		{"\x1b", "[6;34;15t\x1b[?62c"}, // cut right after ESC
+		{"\x1b[6;34;15t\x1b[?6", "2;22c", "", "\x1b_G", "i=1;OK\x1b\\"},
+	} {
+		var ks keyStream
+		var keys []string
+		for _, r := range reads {
+			keys = append(keys, ks.feed([]byte(r), now)...)
+		}
+		keys = append(keys, ks.flush(now.Add(time.Second))...)
+		if len(keys) != 0 {
+			t.Errorf("%q leaked keys %q", reads, keys)
+		}
+	}
+}
+
+func TestKeyStream(t *testing.T) {
+	now := time.Now()
+	var ks keyStream
+	// An arrow key split after its ESC is still an arrow.
+	if k := ks.feed([]byte("\x1b"), now); len(k) != 0 {
+		t.Fatalf("ESC alone shouldn't count yet: %q", k)
+	}
+	if k := ks.feed([]byte("[A"), now); !reflect.DeepEqual(k, []string{"up"}) {
+		t.Fatalf("split arrow: %q", k)
+	}
+	// A lone ESC is the Esc key, once nothing follows it for a moment.
+	ks.feed([]byte("\x1b"), now)
+	if k := ks.flush(now.Add(10 * time.Millisecond)); len(k) != 0 {
+		t.Fatalf("Esc came through too soon: %q", k)
+	}
+	if k := ks.flush(now.Add(100 * time.Millisecond)); !reflect.DeepEqual(k, []string{"esc"}) {
+		t.Fatalf("lone ESC: %q", k)
+	}
+	// Ordinary typing goes straight through.
+	if k := ks.feed([]byte("q"), now); !reflect.DeepEqual(k, []string{"q"}) {
+		t.Fatalf("typing: %q", k)
 	}
 }

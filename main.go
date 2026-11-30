@@ -17,6 +17,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -118,12 +119,18 @@ type App struct {
 	prevLabels   []label
 	note         string
 	in           <-chan []byte // what the terminal sends: keys, and answers to questions
-	screen       string        // screenMenu, screenConnect or screenMap
-	sel          int           // highlighted menu item
+	keys         keyStream
+	mapID        int          // the map's image id: 1 or 2, alternating so a new map never blinks
+	textAlt      map[int]bool // per text slot: whether its picture is under its second id
+	lastBraille  time.Time    // when braille was last drawn (it's drawn less often)
+	autoBraille  bool         // braille only because the pixel size couldn't be read: try pixels again
+	retryPixels  time.Time    // ...at this time
+	screen       string       // screenMenu, screenConnect or screenMap
+	sel          int          // highlighted menu item
 
 	// Pixel mode only. Images are made when first needed and forgotten
 	// whenever layout clears the screen.
-	ty         *Type              // Helvetica for the map's text; nil means terminal text
+	ty         *Type              // Menlo for the map's text; nil means terminal text
 	textSig    map[int]string     // what each text image on screen shows, by slot
 	stripeSets map[int]*stripeSet // candy-cane stripes, by line
 	litSets    map[int]*litSet    // lit lines, by line
@@ -162,7 +169,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	w := bufio.NewWriterSize(os.Stdout, 1<<20)
 	in := make(chan []byte, 64)
 	go func() {
-		buf := make([]byte, 256)
+		buf := make([]byte, 4096)
 		for {
 			n, err := os.Stdin.Read(buf)
 			if err != nil {
@@ -175,7 +182,13 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 		}
 	}()
 
-	inlineOK, fileOK := detectGraphics(w, in)
+	// Ask whether the terminal shows images. If it hasn't answered at all
+	// (busy, or slow to start), ask once more rather than settle for braille.
+	inlineOK, fileOK, answered := detectGraphics(w, in)
+	if !answered {
+		inlineOK, fileOK, answered = detectGraphics(w, in)
+	}
+	debugf("graphics: inline %v, temp files %v, terminal answered %v", inlineOK, fileOK, answered)
 	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1), litReady: make(chan litImages, 64),
 		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
 		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, placed: map[int]int{}}}
@@ -227,37 +240,12 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 			if !ok {
 				return nil
 			}
-			for _, key := range parseKeys(b) {
-				switch {
-				case key == "q" || key == "ctrl-c":
+			for _, key := range app.keys.feed(b, time.Now()) {
+				quit, again := app.handleKey(key)
+				if quit {
 					return nil
-				case key == "t":
-					app.theme = nextTheme(app.theme)
-					relayout = true
-				case key == "m":
-					if app.mode == "pixel" {
-						app.mode = "braille"
-					} else if app.canPixel {
-						app.mode = "pixel"
-					}
-					relayout = true
-				case app.screen != screenMap:
-					quit, rebuild := app.menuKey(key)
-					if quit {
-						return nil
-					}
-					relayout = relayout || rebuild
-				case key == "esc":
-					app.screen = screenMenu
-					app.sc = app.backdrop()
-					relayout = true
-				case key == "a" && app.sc == app.demo: // stands in for answering the demo's permission prompt
-					for _, e := range app.script.Approve() {
-						app.demo.Apply(e)
-					}
-				case key == " ":
-					app.paused = !app.paused
 				}
+				relayout = relayout || again
 			}
 		case <-winch:
 			relayout = true
@@ -273,6 +261,16 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 		case now := <-tick.C:
 			dt := math.Min(now.Sub(last).Seconds(), 0.1)
 			last = now
+			if app.autoBraille && now.After(app.retryPixels) { // pixels again, now the size may be known
+				relayout = true
+			}
+			for _, key := range app.keys.flush(now) { // a lone Esc
+				quit, again := app.handleKey(key)
+				if quit {
+					return nil
+				}
+				relayout = relayout || again
+			}
 			if !app.paused {
 				for _, e := range app.script.Tick(dt) {
 					app.demo.Apply(e)
@@ -312,6 +310,39 @@ func rippleID(train, f int, red bool) int {
 		id += rippleFrames
 	}
 	return id
+}
+
+// handleKey acts on one key press. It reports whether to quit and whether the
+// screen needs laying out again.
+func (a *App) handleKey(key string) (quit, relayout bool) {
+	switch {
+	case key == "q" || key == "ctrl-c":
+		return true, false
+	case key == "t":
+		a.theme = nextTheme(a.theme)
+		return false, true
+	case key == "m":
+		if a.mode == "pixel" {
+			a.mode = "braille"
+		} else if a.canPixel {
+			a.mode = "pixel"
+		}
+		a.autoBraille = false // a choice, not a fallback
+		return false, true
+	case a.screen != screenMap:
+		return a.menuKey(key)
+	case key == "esc":
+		a.screen = screenMenu
+		a.sc = a.backdrop()
+		return false, true
+	case key == "a" && a.sc == a.demo: // stands in for answering the demo's permission prompt
+		for _, e := range a.script.Approve() {
+			a.demo.Apply(e)
+		}
+	case key == " ":
+		a.paused = !a.paused
+	}
+	return false, false
 }
 
 // backdrop is the scene behind the menu: the live map if any agent has
@@ -354,17 +385,19 @@ func (a *App) swapMap(w *bufio.Writer, nr *Renderer) error {
 	if a.mode != "pixel" {
 		return nil
 	}
-	if err := a.uploadMap(w, nr); err != nil {
+	// Send the new map under the other of two ids, show it, and only then
+	// take the old one away: replacing an image in place blanks it first.
+	a.mapID = 3 - a.mapID
+	if err := a.uploadMap(w, nr, a.mapID); err != nil {
 		return err
 	}
-	delete(a.k.placed, 0) // place it again so the new picture shows
-	a.k.place(w, 0, 1, 0, 0, a.cellW, a.cellH, zMap)
+	a.k.place(w, 0, a.mapID, 0, 0, a.cellW, a.cellH, zMap)
 	return w.Flush()
 }
 
 // uploadMap sends the map as one image as tall as the window: the map, then
 // plain land below it for the status box to sit on.
-func (a *App) uploadMap(w *bufio.Writer, r *Renderer) error {
+func (a *App) uploadMap(w *bufio.Writer, r *Renderer, id int) error {
 	full := max(r.H, int(a.cellH*float64(a.rows)))
 	rgb := make([]byte, r.W*full*3)
 	r.FlatRGB8(rgb[:r.W*r.H*3])
@@ -373,7 +406,7 @@ func (a *App) uploadMap(w *bufio.Writer, r *Renderer) error {
 	for i := r.W * r.H * 3; i < len(rgb); i += 3 {
 		rgb[i], rgb[i+1], rgb[i+2] = pr, pg, pb
 	}
-	return a.k.upload(w, 1, 24, r.W, full, rgb)
+	return a.k.upload(w, id, 24, r.W, full, rgb)
 }
 
 // Image layers, bottom to top. Below -1073741824 the terminal draws images
@@ -389,7 +422,7 @@ const (
 )
 
 // Line markers: one image per line, shown in slot markerSlot+line. The status
-// box, when it's drawn in Helvetica, is one more.
+// box, when it's drawn as an image, is one more.
 const (
 	markerID   = 50
 	markerSlot = 100
@@ -420,10 +453,34 @@ func (a *App) layout(w *bufio.Writer) error {
 		xp, yp = float64(ws.Xpixel), float64(ws.Ypixel)
 	}
 	a.mapRows = max(a.rows-4, 4) // a blank row, two rows of agents, a help row
-	if a.mode == "pixel" && (xp == 0 || yp == 0) {
-		a.mode, a.canPixel = "braille", false
-		a.note = " · terminal didn't report its pixel size, using braille"
+
+	// Pixel mode needs the size of a cell in pixels. Ask the terminal (the
+	// window's own size can include padding); failing that, share the
+	// window's pixels out; failing that (Ghostty can briefly report no pixel
+	// size while a window is resized), keep the last size we had. Only when
+	// there's none at all does this frame fall back to braille, and pixels
+	// are tried again shortly.
+	if a.autoBraille && a.canPixel {
+		a.mode, a.autoBraille = "pixel", false
 	}
+	if a.mode == "pixel" {
+		saidW, saidH := 0, 0
+		if a.in != nil {
+			saidW, saidH, _ = queryCellSize(w, a.in)
+		}
+		switch {
+		case xp > 0 && yp > 0:
+			a.cellW, a.cellH = cellSize(xp, yp, a.cols, a.rows, saidW, saidH)
+		case saidW > 0 && saidH > 0:
+			a.cellW, a.cellH = float64(saidW), float64(saidH)
+		case a.cellW > 0 && a.cellH > 0: // keep the last known size
+		default:
+			a.mode, a.autoBraille, a.retryPixels = "braille", true, time.Now().Add(time.Second)
+		}
+		debugf("layout %dx%d cells, window %.0fx%.0f px, terminal says cell %dx%d, using %.0fx%.0f, mode %s",
+			a.cols, a.rows, xp, yp, saidW, saidH, a.cellW, a.cellH, a.mode)
+	}
+	debugf("layout: screen %s, theme %s, mode %s (pixels possible: %v)", a.screen, a.theme, a.mode, a.canPixel)
 	a.k.deleteAll(w)
 	a.textSig, a.stripeSets, a.litSets, a.litPending = map[int]string{}, nil, nil, nil // their images are gone
 	a.litGen++
@@ -444,18 +501,14 @@ func (a *App) layout(w *bufio.Writer) error {
 
 	// Pixel mode: draw the map once at the screen's own resolution, so
 	// nothing gets stretched, and upload it with every train image.
-	saidW, saidH := 0, 0
-	if a.in != nil { // ask the terminal; the window's size can include padding
-		saidW, saidH, _ = queryCellSize(w, a.in)
-	}
-	a.cellW, a.cellH = cellSize(xp, yp, a.cols, a.rows, saidW, saidH)
 	W, H := int(a.cellW*float64(a.cols)), int(a.cellH*float64(a.mapRows))
 	a.r = NewRenderer(a.sc, W, H, pixelStyle, th, a.sc.LineStyles())
 	a.r.Dim = dimFor(a.screen) // set before the map and train images are made
-	if err := a.uploadMap(w, a.r); err != nil {
+	a.mapID = 1
+	if err := a.uploadMap(w, a.r, a.mapID); err != nil {
 		return err
 	}
-	a.k.place(w, 0, 1, 0, 0, a.cellW, a.cellH, zMap)
+	a.k.place(w, 0, a.mapID, 0, 0, a.cellW, a.cellH, zMap)
 
 	sprite := func(id int, c *Canvas) error {
 		buf := make([]byte, c.W*c.H*4)
@@ -519,7 +572,7 @@ func (a *App) draw(w *bufio.Writer) error {
 			}
 			a.k.place(w, 1+ti*2, bodyID(ti, angleStep(ang), fillLevel(t.Fill)), p.X-bs/2, p.Y-bs/2, a.cellW, a.cellH, zTrain)
 		}
-		if a.ty != nil { // markers and the status box, in Helvetica
+		if a.ty != nil { // markers and the status box, as images
 			if err := a.drawText(w, th); err != nil {
 				return err
 			}
@@ -542,6 +595,13 @@ func (a *App) draw(w *bufio.Writer) error {
 			fmt.Fprintf(w, "\x1b[%d;%dH\x1b[0m%s", l.row, l.col, strings.Repeat(" ", l.width))
 		}
 	} else {
+		// Braille rewrites every cell as text, which is a lot for a terminal
+		// to take 60 times a second; 20 is plenty for dots.
+		if time.Since(a.lastBraille) < 50*time.Millisecond {
+			w.WriteString("\x1b[?2026l")
+			return w.Flush()
+		}
+		a.lastBraille = time.Now()
 		a.r.Braille(w, a.sc, a.cols, a.mapRows, false)
 		textBG = bgSeq(th.Paper)
 	}
@@ -725,6 +785,9 @@ func (a *App) boxKeys() string {
 	keys := "esc menu · t theme · q quit"
 	if a.sc == a.demo {
 		keys = "esc menu · a approve · t theme · q quit"
+	}
+	if a.mode == "braille" && a.canPixel { // say how to get the pixel map back
+		keys = "m pixels · " + keys
 	}
 	if a.paused {
 		keys = "paused · " + keys
@@ -911,4 +974,19 @@ func snapshot(th Theme, path, size, cell, screen string, at float64, calm bool) 
 		out.WriteString(string(rr) + "\n")
 	}
 	return os.WriteFile(strings.TrimSuffix(path, ".txt")+".labels.txt", []byte(out.String()), 0o644)
+}
+
+// debugf notes what Trackside decided, and why, in ~/.trackside/trackside.log
+// when TRACKSIDE_DEBUG=1. Never anything an agent said or did.
+func debugf(format string, args ...any) {
+	if os.Getenv("TRACKSIDE_DEBUG") != "1" {
+		return
+	}
+	os.MkdirAll(dataDir(), 0o700)
+	f, err := os.OpenFile(filepath.Join(dataDir(), "trackside.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s "+format+"\n", append([]any{time.Now().Format("15:04:05.000")}, args...)...)
 }

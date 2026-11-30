@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestQueryCellSize(t *testing.T) {
@@ -61,5 +62,35 @@ func TestPlacementsLandOnTheMap(t *testing.T) {
 	// A nonsense answer (bigger than the window) is ignored.
 	if cw, _ := cellSize(xp, yp, cols, rows, 40, realH); cw != realW {
 		t.Errorf("trusted a cell wider than the window allows: %v", cw)
+	}
+}
+
+// Ghostty can answer "\x1b[c" before the image questions: their answers
+// must still count. A terminal without images answers only "\x1b[c".
+func TestDetectGraphicsWaitsForLateAnswers(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		replies      []string
+		inline, file bool
+	}{
+		{"in order", []string{"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62;22c"}, true, true},
+		{"images answered last", []string{"\x1b[?62;22c", "\x1b_Gi=31;OK\x1b\\", "\x1b_Gi=32;OK\x1b\\"}, true, true},
+		{"temp files refused", []string{"\x1b[?62;22c", "\x1b_Gi=31;EBADF:no\x1b\\\x1b_Gi=32;OK\x1b\\"}, true, false},
+		{"no images at all", []string{"\x1b[?1;2c"}, false, false},
+	} {
+		in := make(chan []byte, 8)
+		go func() {
+			for i, r := range c.replies {
+				if i > 0 {
+					time.Sleep(30 * time.Millisecond) // arriving a little later
+				}
+				in <- []byte(r)
+			}
+		}()
+		var out bytes.Buffer
+		inline, file, answered := detectGraphics(bufio.NewWriter(&out), in)
+		if inline != c.inline || file != c.file || !answered {
+			t.Errorf("%s: inline=%v file=%v answered=%v, want %v %v true", c.name, inline, file, answered, c.inline, c.file)
+		}
 	}
 }

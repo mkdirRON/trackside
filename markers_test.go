@@ -5,7 +5,7 @@ import "testing"
 // No marker may sit on its own line, whatever the window's shape: a
 // half-screen window once pushed the F line's tag back over the line. Checked
 // with terminal text (braille) and, where the font is installed, with the
-// Helvetica markers of pixel mode, whose widths are measured rather than
+// Menlo markers of pixel mode, whose widths are measured rather than
 // counted.
 func TestMarkersStayOffTheirLines(t *testing.T) {
 	sizes := [][2]int{{200, 56}, {100, 60}, {96, 64}, {90, 50}, {80, 45}, {140, 40}}
@@ -14,7 +14,7 @@ func TestMarkersStayOffTheirLines(t *testing.T) {
 	}
 	f := loadFont()
 	if f == nil {
-		t.Log("Helvetica Neue Condensed Bold isn't installed: pixel-mode markers not checked")
+		t.Log("Menlo isn't installed: pixel-mode markers not checked")
 		return
 	}
 	for _, size := range sizes {

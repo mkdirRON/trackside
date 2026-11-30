@@ -38,9 +38,12 @@ func writeTemp(data []byte) (string, error) {
 var da1Reply = regexp.MustCompile(`\x1b\[\?[0-9;]*c`)
 
 // detectGraphics asks the terminal whether it understands Kitty graphics,
-// both through temp files and inline. The trailing "\x1b[c" is a question
-// every terminal answers, so we know when to stop waiting.
-func detectGraphics(w *bufio.Writer, in <-chan []byte) (inline, file bool) {
+// both through temp files and inline, then "\x1b[c", a question every
+// terminal answers. Ghostty can answer that last question before the image
+// ones (it handles images separately), so after its answer we wait a moment
+// more for theirs instead of stopping straight away: stopping early started
+// Trackside in braille now and then for no visible reason.
+func detectGraphics(w *bufio.Writer, in <-chan []byte) (inline, file, answered bool) {
 	path, err := writeTemp([]byte{0, 0, 0})
 	if err == nil {
 		fmt.Fprintf(w, "\x1b_Gi=31,s=1,v=1,a=q,t=t,f=24;%s\x1b\\", b64(path))
@@ -51,7 +54,9 @@ func detectGraphics(w *bufio.Writer, in <-chan []byte) (inline, file bool) {
 	w.Flush()
 
 	var got []byte
-	deadline := time.After(1500 * time.Millisecond)
+	replied := func(id string) bool { return bytes.Contains(got, []byte("_Gi="+id+";")) }
+	deadline := time.After(2 * time.Second)
+	var grace <-chan time.Time
 wait:
 	for {
 		select {
@@ -60,14 +65,20 @@ wait:
 				break wait
 			}
 			got = append(got, b...)
-			if da1Reply.Match(got) {
+			if !answered && da1Reply.Match(got) {
+				answered = true
+				grace = time.After(400 * time.Millisecond)
+			}
+			if answered && replied("31") && replied("32") {
 				break wait
 			}
+		case <-grace:
+			break wait
 		case <-deadline:
 			break wait
 		}
 	}
-	return bytes.Contains(got, []byte("i=32;OK")), bytes.Contains(got, []byte("i=31;OK"))
+	return bytes.Contains(got, []byte("i=32;OK")), bytes.Contains(got, []byte("i=31;OK")), answered
 }
 
 var cellSizeReply = regexp.MustCompile(`\x1b\[6;(\d+);(\d+)t`)
@@ -178,15 +189,17 @@ func (k *kitty) uploadInline(w *bufio.Writer, id, format, iw, ih int, data []byt
 // in a slot removes the old one. X and Y shift the image inside its first
 // cell, which is what gives sub-cell, pixel-smooth movement.
 func (k *kitty) place(w *bufio.Writer, slot, id int, x, y, cellW, cellH float64, z int) {
-	if prev, ok := k.placed[slot]; ok && prev != id {
-		fmt.Fprintf(w, "\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", prev)
-	}
-	k.placed[slot] = id
 	x, y = math.Max(0, x), math.Max(0, y)
 	col, row := int(x/cellW), int(y/cellH)
 	ox := min(int(x-float64(col)*cellW), int(cellW)-1)
 	oy := min(int(y-float64(row)*cellH), int(cellH)-1)
 	fmt.Fprintf(w, "\x1b[%d;%dH\x1b_Ga=p,i=%d,p=1,X=%d,Y=%d,C=1,q=2,z=%d\x1b\\", row+1, col+1, id, ox, oy, z)
+	// Take the old picture away only after the new one is up, so there's
+	// never a moment with neither (a blink, if the terminal draws then).
+	if prev, ok := k.placed[slot]; ok && prev != id {
+		fmt.Fprintf(w, "\x1b_Ga=d,d=i,i=%d,q=2\x1b\\", prev)
+	}
+	k.placed[slot] = id
 }
 
 // hide takes whatever is shown in a slot off the screen.

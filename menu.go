@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -42,41 +43,88 @@ func dimFor(screen string) float32 {
 // "enter", "ctrl-c", or the character typed. Replies the terminal sends on
 // its own (escape sequences, graphics acknowledgements) are skipped.
 func parseKeys(b []byte) []string {
-	var out []string
+	keys, rest := splitKeys(b)
+	if len(rest) == 1 { // a lone ESC on its own is the Esc key
+		keys = append(keys, "esc")
+	}
+	return keys
+}
+
+// splitKeys is parseKeys for a stream of reads. An escape sequence cut off
+// at the end of b (a terminal reply split across two reads, say) comes back
+// as rest, to go in front of the next read: read on its own, its tail would
+// look like keys — a stray "t" switching the theme, an ESC opening the menu.
+func splitKeys(b []byte) (keys []string, rest []byte) {
 	for i := 0; i < len(b); i++ {
 		c := b[i]
 		switch {
-		case c == 0x1b && i+1 < len(b) && (b[i+1] == '[' || b[i+1] == 'O'):
+		case c == 0x1b && i+1 == len(b): // ESC at the very end: the Esc key, or the start of a sequence
+			return keys, b[i:]
+		case c == 0x1b && (b[i+1] == '[' || b[i+1] == 'O'):
 			j := i + 2
 			for j < len(b) && (b[j] < 0x40 || b[j] > 0x7e) {
 				j++
 			}
-			if j < len(b) {
-				switch b[j] {
-				case 'A':
-					out = append(out, "up")
-				case 'B':
-					out = append(out, "down")
-				}
+			if j == len(b) { // no final byte yet
+				return keys, b[i:]
+			}
+			switch b[j] {
+			case 'A':
+				keys = append(keys, "up")
+			case 'B':
+				keys = append(keys, "down")
 			}
 			i = j
-		case c == 0x1b && i+1 < len(b) && b[i+1] == '_': // a graphics reply: skip to its end
+		case c == 0x1b && b[i+1] == '_': // a graphics reply: skip to its end
 			j := i + 2
 			for j+1 < len(b) && !(b[j] == 0x1b && b[j+1] == '\\') {
 				j++
 			}
+			if j+1 >= len(b) { // not finished yet
+				return keys, b[i:]
+			}
 			i = j + 1
 		case c == 0x1b:
-			out = append(out, "esc")
+			keys = append(keys, "esc")
 		case c == '\r' || c == '\n':
-			out = append(out, "enter")
+			keys = append(keys, "enter")
 		case c == 3:
-			out = append(out, "ctrl-c")
+			keys = append(keys, "ctrl-c")
 		default:
-			out = append(out, string(c))
+			keys = append(keys, string(c))
 		}
 	}
-	return out
+	return keys, nil
+}
+
+// keyStream reads keys from successive reads, holding back a cut-off escape
+// sequence until the rest of it arrives.
+type keyStream struct {
+	carry []byte
+	at    time.Time
+}
+
+func (ks *keyStream) feed(b []byte, now time.Time) []string {
+	keys, rest := splitKeys(append(append([]byte{}, ks.carry...), b...))
+	if len(rest) > 4096 { // not a reply we're waiting for: let it go
+		rest = nil
+	}
+	ks.carry, ks.at = rest, now
+	return keys
+}
+
+// flush stops waiting for the rest of a sequence after a moment: a lone ESC
+// was the Esc key, and anything longer is dropped.
+func (ks *keyStream) flush(now time.Time) []string {
+	if len(ks.carry) == 0 || now.Sub(ks.at) < 60*time.Millisecond {
+		return nil
+	}
+	lone := len(ks.carry) == 1
+	ks.carry = nil
+	if lone {
+		return []string{"esc"}
+	}
+	return nil
 }
 
 // menuKey handles a key on the menu or connect screen. It reports whether to
@@ -216,7 +264,7 @@ func (a *App) panel(th Theme) []label {
 // overlay is the text drawn over the map on the current screen.
 func (a *App) overlay(th Theme) []label {
 	if a.screen == screenMap {
-		if a.ty != nil { // the markers are images, Helvetica and all
+		if a.ty != nil { // the markers are images
 			return nil
 		}
 		return a.labels(th)

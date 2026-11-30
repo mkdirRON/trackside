@@ -16,6 +16,7 @@ type Theme struct {
 	Lines                          [8]RGB  // one per agent, in badge order
 	Alarm                          RGB     // only ever used for "needs you" — never for a line
 	Stripe                         RGB     // the light bands of a line waiting for approval
+	Train                          RGB     // the trains' colour; unset means each line's own, darkened
 	Glow                           float32 // bloom around the agent lines
 	BaseAlpha                      float32 // how strongly shoreline, roads and park outlines show
 	BaseGlow                       float32 // bloom around the base map (streets, shoreline, roads)
@@ -26,19 +27,20 @@ type Theme struct {
 // are the only strong colour, and the alarm colour is never reused for a
 // line. Glow is a faint softening at most — no neon.
 //
-//	day   — the light-grey map from the palettes (the default).
+//	day   — an off-white map with a quiet street grid and strong line
+//	        colours (the default).
 //	cyber — the same map in the cyberpunk palettes on deep blue, kept quiet.
 var themes = map[string]Theme{
-	"day": {Paper: hex(0xe2dfe0), Water: hex(0xd0dcdc), Park: hex(0xd3d7d7),
-		StreetEdge: hex(0xc4c1cb), StreetMid: hex(0xbdb3c8), StreetAlpha: 0.9, Road: hex(0xa9a3b5),
-		Coast: hex(0xa3b9b8), Ink: hex(0x323c48), StationFill: hex(0xf4f2f3), Label: hex(0x1b2129),
+	"day": {Paper: hex(0xf6f5f1), Water: hex(0xe6eaeb), Park: hex(0xebeee9),
+		StreetEdge: hex(0xe4e2e8), StreetMid: hex(0xdfdae6), StreetAlpha: 0.55, Road: hex(0xd6d2dc),
+		Coast: hex(0xd5dadb), Ink: hex(0x323c48), StationFill: hex(0xffffff), Label: hex(0x1b2129),
 		Faint: hex(0x4a5560),
-		Lines: [8]RGB{hex(0x801a2e), hex(0x53878b), hex(0x2e1550), hex(0x3e5c7a),
-			hex(0xa2572a), hex(0x2f6b4f), hex(0x7a2e6e), hex(0x6b6670)}, Alarm: hex(0xce2c55), Stripe: hex(0xf4f2f3),
-		Glow: 0.12, BaseAlpha: 1, BaseGlow: 0.06},
+		Lines: [8]RGB{hex(0x9b1c31), hex(0x0e7c86), hex(0x41208c), hex(0x1f5fa8),
+			hex(0xc4570f), hex(0x148a4c), hex(0x9a2a8f), hex(0x57536a)}, Alarm: hex(0xce2c55), Stripe: hex(0xffffff), Train: hex(0x111318),
+		Glow: 0.1, BaseAlpha: 1, BaseGlow: 0.03},
 	"cyber": {Paper: hex(0x121a2c), Water: hex(0x0f1727), Park: hex(0x0f1626),
 		StreetEdge: hex(0x2f4a66), StreetMid: hex(0x53878b), StreetAlpha: 0.2, Road: hex(0x4a7a80),
-		Coast: hex(0x6fb3aa), Ink: hex(0xe2dfe0), StationFill: hex(0x121a2c), Label: hex(0xf2f0f1),
+		Coast: hex(0x3f5554), Ink: hex(0xe2dfe0), StationFill: hex(0x121a2c), Label: hex(0xf2f0f1),
 		Faint: hex(0xc4c1c4),
 		Lines: [8]RGB{hex(0xa0e6d8), hex(0xe2dfe0), hex(0x9c86d8), hex(0xe8b4c8),
 			hex(0xe6c27a), hex(0x8cb8e8), hex(0xa8c98a), hex(0xe8a47a)}, Alarm: hex(0xce2c55), Stripe: hex(0x2c3650),
@@ -82,8 +84,8 @@ type Style struct {
 }
 
 var (
-	pixelStyle = Style{Line: 2.2, Station: 3, StationEdge: 1.1, Inter: 4.4, InterEdge: 1.3,
-		TrainLen: 9, TrainW: 4, Streets: true, Filled: true, GlowW: 5, GlowBlur: 3, TickLen: 3, TickW: 1.9}
+	pixelStyle = Style{Line: 3.2, Station: 3.5, StationEdge: 1.3, Inter: 5.2, InterEdge: 1.5,
+		TrainLen: 17, TrainW: 7.5, Streets: true, Filled: true, GlowW: 6.5, GlowBlur: 3, TickLen: 3.4, TickW: 2.6}
 	brailleStyle = Style{Line: 5, Station: 4.4, StationEdge: 3, Inter: 7.5, InterEdge: 3.5,
 		TrainLen: 14, TrainW: 8, InkTrains: true, TickLen: 5, TickW: 4}
 )
@@ -370,33 +372,46 @@ func (r *Renderer) FlatRGB8(dst []byte) {
 	}
 }
 
-// drawBody paints a train: a small rounded car with a thin land-coloured
-// edge so it stands out from the line it rides on. fill is its lights: 1 is
-// a solid car (working), 0 a hollow outline (resting), with steps between
-// for the fade.
+// drawBody paints a train: a rounded car with a thin land-coloured edge so
+// it stands out from the line it rides on. fill is its lights: 1 is a solid
+// car with a row of lit windows (working), 0 a hollow outline (resting),
+// with steps between for the fade. On the light map trains are black, on
+// the dark one each takes its line's colour.
 func (r *Renderer) drawBody(c *Canvas, p Pt, ang float64, col RGB, fill float64) {
-	k := r.V.K
-	d := Pt{math.Cos(ang), math.Sin(ang)}.Mul(k * (r.St.TrainLen - r.St.TrainW) / 2)
+	k, st := r.V.K, r.St
+	dir := Pt{math.Cos(ang), math.Sin(ang)}
+	d := dir.Mul(k * (st.TrainLen - st.TrainW) / 2)
 	seg := []Pt{p.Sub(d), p.Add(d)}
-	if r.St.InkTrains { // braille: too small for an outline; a resting train is a smaller dot
-		c.Stroke(seg, k*r.St.TrainW*(0.55+0.45*fill), r.Th.Ink, 1, Dash{})
+	if st.InkTrains { // braille: too small for an outline; a resting train is a smaller dot
+		c.Stroke(seg, k*st.TrainW*(0.55+0.45*fill), r.Th.Ink, 1, Dash{})
 		return
 	}
 	body := col.Scale(0.8)
-	if r.Th.Tube {
+	switch {
+	case r.Th.Train != (RGB{}):
+		body = r.Th.Train
+	case r.Th.Tube:
 		body = col.Mix(white, 0.55)
 	}
-	c.Stroke(seg, k*(r.St.TrainW+1.4), r.Th.Paper, 1, Dash{})
-	c.Stroke(seg, k*r.St.TrainW, body, 1, Dash{})
+	c.Stroke(seg, k*(st.TrainW+1.6), r.Th.Paper, 1, Dash{})
+	c.Stroke(seg, k*st.TrainW, body, 1, Dash{})
 	if fill < 1 { // lights off: hollow it out, leaving an outline
-		c.Stroke(seg, k*(r.St.TrainW-2.2), r.Th.Paper.Mix(body, float32(fill)), 1, Dash{})
+		c.Stroke(seg, k*(st.TrainW-2.4), r.Th.Paper.Mix(body, float32(fill)), 1, Dash{})
+	}
+	if fill > 0 { // lights on: three windows along the car
+		pane := dir.Mul(k * st.TrainLen * 0.03)
+		span := k * (st.TrainLen - st.TrainW)
+		for i := -1; i <= 1; i++ {
+			q := p.Add(dir.Mul(float64(i) * span / 2))
+			c.Stroke([]Pt{q.Sub(pane), q.Add(pane)}, k*st.TrainW*0.3, r.Th.Paper, float32(fill), Dash{})
+		}
 	}
 }
 
 // drawRipple paints one pulse: a ring that grows and fades. t is 0..1.
 func (r *Renderer) drawRipple(c *Canvas, p Pt, t float64, col RGB) {
 	k := r.V.K
-	c.Ring(p.X, p.Y, k*(5+11*t), math.Max(1, k*1.1), col, float32(0.7*(1-t)))
+	c.Ring(p.X, p.Y, k*(r.St.TrainLen/2+11*t), math.Max(1, k*1.1), col, float32(0.7*(1-t)))
 }
 
 func rippleColor(t *Train) RGB {
@@ -479,7 +494,7 @@ const (
 )
 
 func (r *Renderer) BodySize() int   { return int(math.Ceil(r.V.K*(r.St.TrainLen+10))) + 4 }
-func (r *Renderer) RippleSize() int { return int(math.Ceil(r.V.K*2*(16+2))) + 4 }
+func (r *Renderer) RippleSize() int { return int(math.Ceil(r.V.K*2*(r.St.TrainLen/2+11+2))) + 4 }
 
 // BodySprite is a train facing angle step `step`, with its lights at level
 // `level` (0 = off .. fillLevels-1 = on).
@@ -588,7 +603,7 @@ func drawMarkerRing(c *Canvas, cx, cy, d float64, col, fill RGB) {
 // lit in full colour on top (see lit.go). Disconnected lines are paler still,
 // and dashed; free lines are faint.
 const (
-	restPale      = 0.55
+	restPale      = 0.45
 	suspendedPale = 0.62
 	freePale      = 0.78
 )

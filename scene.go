@@ -193,7 +193,7 @@ type Scene struct {
 	Overflow int            // agents that arrived when every line was taken
 }
 
-const riverWidth = 22
+const riverWidth = 8
 
 // lineCodes are the lines' marker letters, borrowed from Tokyo Metro, which
 // marks each line with one letter in a ring of the line's colour. Each was

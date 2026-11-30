@@ -208,6 +208,9 @@ func (a *App) panel(th Theme) []label {
 // overlay is the text drawn over the map on the current screen.
 func (a *App) overlay(th Theme) []label {
 	if a.screen == screenMap {
+		if a.ty != nil { // the markers are images, Helvetica and all
+			return nil
+		}
 		return a.labels(th)
 	}
 	return a.panel(th)

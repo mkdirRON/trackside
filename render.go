@@ -15,6 +15,7 @@ type Theme struct {
 	Ink, StationFill, Label, Faint RGB
 	Lines                          [8]RGB  // one per agent, in badge order
 	Alarm                          RGB     // only ever used for "needs you" — never for a line
+	Stripe                         RGB     // the light bands of a line waiting for approval
 	Glow                           float32 // bloom around the agent lines
 	BaseAlpha                      float32 // how strongly shoreline, roads and park outlines show
 	BaseGlow                       float32 // bloom around the base map (streets, shoreline, roads)
@@ -33,14 +34,14 @@ var themes = map[string]Theme{
 		Coast: hex(0xa3b9b8), Ink: hex(0x323c48), StationFill: hex(0xf4f2f3), Label: hex(0x1b2129),
 		Faint: hex(0x4a5560),
 		Lines: [8]RGB{hex(0x801a2e), hex(0x53878b), hex(0x2e1550), hex(0x3e5c7a),
-			hex(0xa2572a), hex(0x2f6b4f), hex(0x7a2e6e), hex(0x6b6670)}, Alarm: hex(0xce2c55),
+			hex(0xa2572a), hex(0x2f6b4f), hex(0x7a2e6e), hex(0x6b6670)}, Alarm: hex(0xce2c55), Stripe: hex(0xf4f2f3),
 		Glow: 0.12, BaseAlpha: 1, BaseGlow: 0.06},
 	"cyber": {Paper: hex(0x121a2c), Water: hex(0x0f1727), Park: hex(0x0f1626),
 		StreetEdge: hex(0x2f4a66), StreetMid: hex(0x53878b), StreetAlpha: 0.2, Road: hex(0x4a7a80),
 		Coast: hex(0x6fb3aa), Ink: hex(0xe2dfe0), StationFill: hex(0x121a2c), Label: hex(0xf2f0f1),
 		Faint: hex(0xc4c1c4),
 		Lines: [8]RGB{hex(0xa0e6d8), hex(0xe2dfe0), hex(0x9c86d8), hex(0xe8b4c8),
-			hex(0xe6c27a), hex(0x8cb8e8), hex(0xa8c98a), hex(0xe8a47a)}, Alarm: hex(0xce2c55),
+			hex(0xe6c27a), hex(0x8cb8e8), hex(0xa8c98a), hex(0xe8a47a)}, Alarm: hex(0xce2c55), Stripe: hex(0x2c3650),
 		Glow: 0.12, BaseAlpha: 0.3, BaseGlow: 0.02},
 }
 
@@ -119,15 +120,16 @@ func (v View) Ps(ps []Pt) []Pt {
 // stations; transparent). Neither changes while the program runs — only
 // trains move.
 type Renderer struct {
-	W, H     int
-	V        View
-	St       Style
-	Th       Theme
-	Map, Ink *Canvas
-	frame    *Canvas
-	Span     map[*Line][2]float64 // the stretch of each line that's drawn
-	Dim      float32              // 0..1: fade everything toward the background (menu screens)
-	Styles   []string             // the line styles this map was drawn with
+	W, H        int
+	V           View
+	St          Style
+	Th          Theme
+	Map, Ink    *Canvas
+	frame       *Canvas
+	Span        map[*Line][2]float64  // the stretch of each line that's drawn
+	Dim         float32               // 0..1: fade everything toward the background (menu screens)
+	Styles      []string              // the line styles this map was drawn with
+	stripeCache map[*Line]*stripeGeom // striped lines, worked out when first needed
 }
 
 // stationInUse reports whether a line that isn't free passes through s.
@@ -466,10 +468,7 @@ func rippleFor(sc *Scene, t *Train) (float64, bool) {
 // over it as terminal text, so it stays sharp.
 func (r *Renderer) MarkerSprite(col RGB, d int) *Canvas {
 	c := NewCanvas(d, d)
-	m := float64(d) / 2
-	c.Disc(m, m, m-0.5, r.Th.StationFill, 1)
-	w := math.Max(1.5, float64(d)*0.13)
-	c.Ring(m, m, m-0.5-w/2, w, col, 1)
+	drawMarkerRing(c, float64(d)/2, float64(d)/2, float64(d), col, r.Th.StationFill)
 	c.Tint(r.Th.Paper, r.Dim)
 	return c
 }
@@ -492,6 +491,12 @@ func (r *Renderer) Composite(sc *Scene, withMap bool) *Canvas {
 		c.Over(r.Ink)
 	} else {
 		c.CopyFrom(r.Ink)
+	}
+	for _, t := range sc.Trains { // candy-cane stripes on lines waiting for approval
+		if t.Shown() && t.Held() {
+			g := r.stripes(sc, t.Line)
+			paintStripes(c, g.px, 0, 0, g.period, stripePhase(sc), t.Line.Color, r.stripeLight())
+		}
 	}
 	for _, t := range sc.Trains {
 		if !t.Shown() {
@@ -610,4 +615,13 @@ func (r *Renderer) Braille(w *bufio.Writer, sc *Scene, cols, rows int, newlines 
 		}
 	}
 	w.WriteString("\x1b[0m")
+}
+
+// drawMarkerRing paints a line's marker ring, d pixels across, centred on
+// (cx, cy): a ring in the line's colour around a light disc.
+func drawMarkerRing(c *Canvas, cx, cy, d float64, col, fill RGB) {
+	m := d / 2
+	c.Disc(cx, cy, m-0.5, fill, 1)
+	w := math.Max(1.5, d*0.13)
+	c.Ring(cx, cy, m-0.5-w/2, w, col, 1)
 }

@@ -268,3 +268,29 @@ func (c *Canvas) Ring(cx, cy, r, w float64, col RGB, alpha float32) {
 		}
 	}
 }
+
+// Blit paints canvas o on top of c with o's top-left corner at (x, y).
+func (c *Canvas) Blit(o *Canvas, x, y int) {
+	for oy := 0; oy < o.H; oy++ {
+		cy := y + oy
+		if cy < 0 || cy >= c.H {
+			continue
+		}
+		for ox := 0; ox < o.W; ox++ {
+			cx := x + ox
+			if cx < 0 || cx >= c.W {
+				continue
+			}
+			i, j := (cy*c.W+cx)*4, (oy*o.W+ox)*4
+			a := o.Pix[j+3]
+			if a == 0 {
+				continue
+			}
+			ia := 1 - a
+			c.Pix[i] = c.Pix[i]*ia + o.Pix[j]
+			c.Pix[i+1] = c.Pix[i+1]*ia + o.Pix[j+1]
+			c.Pix[i+2] = c.Pix[i+2]*ia + o.Pix[j+2]
+			c.Pix[i+3] = c.Pix[i+3]*ia + a
+		}
+	}
+}

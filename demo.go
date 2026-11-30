@@ -21,6 +21,10 @@ type Demo struct {
 	docsNext          float64 // Docs: next wake or rest
 	deployNext        float64 // Deployer: next drop or return
 	deployUp          bool
+
+	// Start, when set, stamps events on the demo's own clock (snapshots run the
+	// script faster than real time); otherwise they're stamped now.
+	Start time.Time
 }
 
 var demoNames = []string{"planner", "coder", "reviewer", "tester", "researcher", "deployer", "analyst", "docs"}
@@ -38,7 +42,11 @@ func NewDemo() *Demo {
 }
 
 func (d *Demo) ev(i int, kind, reason string) Event {
-	return Event{Time: time.Now(), Source: "demo", Agent: demoID(i), Name: demoNames[i], Kind: kind, Reason: reason}
+	when := time.Now()
+	if !d.Start.IsZero() {
+		when = d.Start.Add(time.Duration(d.clock * float64(time.Second)))
+	}
+	return Event{Time: when, Source: "demo", Agent: demoID(i), Name: demoNames[i], Kind: kind, Reason: reason}
 }
 
 // Tick advances the script and returns the events it produced.

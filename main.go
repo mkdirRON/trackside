@@ -63,6 +63,7 @@ func main() {
 	size := flag.String("size", "", "snapshot size: WxH pixels for .png, COLSxROWS for .txt")
 	snapScreen := flag.String("screen", "map", "snapshot screen: menu, connect or map")
 	snapAt := flag.Float64("at", 20, "snapshot this many seconds into the demo")
+	snapCell := flag.String("cell", "14x30", "snapshot cell size in pixels, WxH (.png only)")
 	flag.Parse()
 	if _, ok := themes[*theme]; !ok {
 		fmt.Fprintln(os.Stderr, "unknown -theme; use day or cyber")
@@ -71,7 +72,7 @@ func main() {
 
 	var err error
 	if *snap != "" {
-		err = snapshot(themes[*theme], *snap, *size, *snapScreen, *snapAt, *calm)
+		err = snapshot(themes[*theme], *snap, *size, *snapCell, *snapScreen, *snapAt, *calm)
 	} else {
 		err = run(*demo, *calm, *mode, *theme, *fps, *inline)
 	}
@@ -108,6 +109,12 @@ type App struct {
 	note         string
 	screen       string // screenMenu, screenConnect or screenMap
 	sel          int    // highlighted menu item
+
+	// Pixel mode only. Images are made when first needed and forgotten
+	// whenever layout clears the screen.
+	ty         *Type              // Helvetica for the map's text; nil means terminal text
+	textSig    map[int]string     // what each text image on screen shows, by slot
+	stripeSets map[int]*stripeSet // candy-cane stripes, by line
 }
 
 func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) error {
@@ -156,7 +163,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	inlineOK, fileOK := detectGraphics(w, in)
 	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1),
 		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
-		k: &kitty{useFile: fileOK && !forceInline, placed: map[int]int{}}}
+		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, placed: map[int]int{}}}
 	app.sc = app.backdrop()
 	// Open on the map when there's something to watch; the menu is for
 	// when nothing is connected yet.
@@ -324,13 +331,12 @@ func (a *App) swapMap(w *bufio.Writer, nr *Renderer) error {
 		return nil
 	}
 	nr.frame = a.r.frame
+	nr.stripeCache = a.r.stripeCache // same size, same lines: same stripes
 	a.r = nr
 	if a.mode != "pixel" {
 		return nil
 	}
-	rgb := make([]byte, nr.W*nr.H*3)
-	nr.FlatRGB8(rgb)
-	if err := a.k.upload(w, 1, 24, nr.W, nr.H, rgb); err != nil {
+	if err := a.uploadMap(w, nr); err != nil {
 		return err
 	}
 	delete(a.k.placed, 0) // place it again so the new picture shows
@@ -338,19 +344,38 @@ func (a *App) swapMap(w *bufio.Writer, nr *Renderer) error {
 	return w.Flush()
 }
 
-// Image layers. Below -1073741824 the terminal draws images under cell
-// background colours too, so coloured text (the line badges) shows on top.
+// uploadMap sends the map as one image as tall as the window: the map, then
+// plain land below it for the status box to sit on.
+func (a *App) uploadMap(w *bufio.Writer, r *Renderer) error {
+	full := max(r.H, int(a.cellH*float64(a.rows)))
+	rgb := make([]byte, r.W*full*3)
+	r.FlatRGB8(rgb[:r.W*r.H*3])
+	p := r.Th.Paper
+	pr, pg, pb := to8(p.R), to8(p.G), to8(p.B)
+	for i := r.W * r.H * 3; i < len(rgb); i += 3 {
+		rgb[i], rgb[i+1], rgb[i+2] = pr, pg, pb
+	}
+	return a.k.upload(w, 1, 24, r.W, full, rgb)
+}
+
+// Image layers, bottom to top. Below -1073741824 the terminal draws images
+// under cell background colours too, so coloured text shows on top.
 const (
-	zMap    = -1073741830
-	zRipple = -1073741829
-	zTrain  = -1073741828
-	zMarker = -1073741827
+	zMap    = -1073741832
+	zStripe = -1073741831 // candy-cane stripes on a line waiting for approval
+	zRipple = -1073741830
+	zTrain  = -1073741829
+	zMarker = -1073741828
+	zText   = -1073741827
 )
 
-// Line markers: one ring image per line, shown in slot markerSlot+line.
+// Line markers: one image per line, shown in slot markerSlot+line. The status
+// box, when it's drawn in Helvetica, is one more.
 const (
 	markerID   = 50
 	markerSlot = 100
+	boxID      = 60
+	boxSlot    = 110
 )
 
 // markerSize is the ring's diameter in pixels: a little taller than a line
@@ -381,15 +406,20 @@ func (a *App) layout(w *bufio.Writer) error {
 		a.note = " · terminal didn't report its pixel size, using braille"
 	}
 	a.k.deleteAll(w)
+	a.textSig, a.stripeSets = map[int]string{}, nil // their images are gone
 	// Clear with the default background: a cell with its own background
 	// colour would cover the map image.
 	w.WriteString("\x1b[0m\x1b[2J")
 	a.prevLabels = nil
 
+	a.ty = nil
 	if a.mode != "pixel" {
 		a.r = NewRenderer(a.sc, a.cols*2, a.mapRows*4, brailleStyle, th, a.sc.LineStyles())
 		a.r.Dim = dimFor(a.screen)
 		return nil
+	}
+	if f := loadFont(); f != nil {
+		a.ty = NewType(f)
 	}
 
 	// Pixel mode: draw the map once at the screen's own resolution, so
@@ -398,9 +428,7 @@ func (a *App) layout(w *bufio.Writer) error {
 	W, H := int(a.cellW*float64(a.cols)), int(a.cellH*float64(a.mapRows))
 	a.r = NewRenderer(a.sc, W, H, pixelStyle, th, a.sc.LineStyles())
 	a.r.Dim = dimFor(a.screen) // set before the map and train images are made
-	rgb := make([]byte, W*H*3)
-	a.r.FlatRGB8(rgb)
-	if err := a.k.upload(w, 1, 24, W, H, rgb); err != nil {
+	if err := a.uploadMap(w, a.r); err != nil {
 		return err
 	}
 	a.k.place(w, 0, 1, 0, 0, a.cellW, a.cellH, zMap)
@@ -411,6 +439,9 @@ func (a *App) layout(w *bufio.Writer) error {
 		return a.k.upload(w, id, 32, c.W, c.H, buf)
 	}
 	for i, ln := range a.sc.Lines {
+		if a.ty != nil {
+			break // markers are drawn with their text, when they're needed
+		}
 		if err := sprite(markerID+i, a.r.MarkerSprite(ln.Color, a.markerSize())); err != nil {
 			return err
 		}
@@ -441,6 +472,9 @@ func (a *App) draw(w *bufio.Writer) error {
 	w.WriteString("\x1b[?2026h") // synchronized update: show the frame all at once
 	textBG := "\x1b[49m"         // default background, so the map image shows through
 	if a.mode == "pixel" {
+		if err := a.drawStripes(w); err != nil {
+			return err
+		}
 		bs, rs := float64(a.r.BodySize()), float64(a.r.RippleSize())
 		for ti, t := range a.sc.Trains {
 			if !t.Shown() { // no agent, or its agent disconnected: no train
@@ -458,17 +492,22 @@ func (a *App) draw(w *bufio.Writer) error {
 			}
 			a.k.place(w, 1+ti*2, bodyID(ti, angleStep(ang), fillLevel(t.Fill)), p.X-bs/2, p.Y-bs/2, a.cellW, a.cellH, zTrain)
 		}
-		// Each line's marker ring, centred on the cell where its letter goes.
-		ms := float64(a.markerSize())
-		placed := map[int]bool{}
-		for _, m := range a.markers() {
-			cx, cy := (float64(m.col)-0.5)*a.cellW, (float64(m.row)-0.5)*a.cellH
-			a.k.place(w, markerSlot+m.line, markerID+m.line, cx-ms/2, cy-ms/2, a.cellW, a.cellH, zMarker)
-			placed[m.line] = true
-		}
-		for i := range a.sc.Lines {
-			if !placed[i] {
-				a.k.hide(w, markerSlot+i)
+		if a.ty != nil { // markers and the status box, in Helvetica
+			if err := a.drawText(w, th); err != nil {
+				return err
+			}
+		} else { // each line's marker ring, centred on the cell where its letter goes
+			ms := float64(a.markerSize())
+			placed := map[int]bool{}
+			for _, m := range a.markers() {
+				cx, cy := (float64(m.col)-0.5)*a.cellW, (float64(m.row)-0.5)*a.cellH
+				a.k.place(w, markerSlot+m.line, markerID+m.line, cx-ms/2, cy-ms/2, a.cellW, a.cellH, zMarker)
+				placed[m.line] = true
+			}
+			for i := range a.sc.Lines {
+				if !placed[i] {
+					a.k.hide(w, markerSlot+i)
+				}
 			}
 		}
 		// Text over an image stays until overwritten, so blank old labels.
@@ -484,7 +523,9 @@ func (a *App) draw(w *bufio.Writer) error {
 		fmt.Fprintf(w, "\x1b[%d;%dH\x1b[0m%s%s\x1b[0m", l.row, l.col, textBG, strings.ReplaceAll(l.text, "\x1b[0m", "\x1b[0m"+textBG))
 	}
 	if a.screen == screenMap {
-		a.statusBox(w, th)
+		if a.ty == nil { // otherwise it's an image, drawn with the markers
+			a.statusBox(w, th)
+		}
 	} else { // no legend behind the menu: just the background colour
 		for r := a.mapRows + 1; r <= a.rows; r++ {
 			fmt.Fprintf(w, "\x1b[%d;1H\x1b[0m%s\x1b[2K", r, bgSeq(th.Paper))
@@ -576,7 +617,7 @@ func (a *App) markers() []marker {
 			continue
 		}
 		ln, tag := t.Line, clip(t.Agent.Name, 16)
-		width := 3 + len([]rune(tag)) // letter, two spaces, tag
+		width := a.markerCells(tag)
 		// Put the marker on its usual side of the line. If it doesn't fit there
 		// (a narrow window), use the opposite side rather than squeezing it
 		// back over the line.
@@ -615,9 +656,56 @@ func (a *App) labels(th Theme) []label {
 	return out
 }
 
-// statusBox is the light box under the map: every line's letter and tag,
-// plus a word only when something needs saying — an agent was just given
-// work, needs approval, disconnected, or came back.
+// boxEntry is one line's entry in the status box: its letter and tag, plus a
+// word only when something needs saying — an agent was just given work,
+// needs approval, disconnected, or came back. An entry with no code is a
+// message instead.
+type boxEntry struct {
+	code, tag, note string
+	col, noteCol    RGB
+	alert           bool // the note is the alarm: bold
+}
+
+func (a *App) boxEntries(th Theme) []boxEntry {
+	var out []boxEntry
+	for _, t := range a.sc.Trains {
+		ag := t.Agent
+		if ag == nil {
+			continue
+		}
+		ln := t.Line
+		e := boxEntry{code: ln.Code, tag: clip(ag.Name, 16), col: ln.Color, noteCol: th.Faint}
+		switch {
+		case ag.State == stateHeld:
+			e.note, e.noteCol, e.alert = "needs approval", alarm, true
+		case ag.State == stateLost:
+			e.note = "disconnected"
+		case time.Since(ag.Back) < 5*time.Second:
+			e.note, e.noteCol = "reconnected", ln.Color
+		case ag.State == stateWorking && time.Since(ag.Prompted) < 5*time.Second:
+			e.note, e.noteCol = "prompted", ln.Color
+		}
+		out = append(out, e)
+	}
+	if len(out) == 0 {
+		out = append(out, boxEntry{tag: "No agents connected yet · esc, then Connect an agent"})
+	}
+	return out
+}
+
+// boxKeys is the key help in the box's bottom border.
+func (a *App) boxKeys() string {
+	keys := "esc menu · t theme · q quit"
+	if a.sc == a.demo {
+		keys = "esc menu · a approve · t theme · q quit"
+	}
+	if a.paused {
+		keys = "paused · " + keys
+	}
+	return keys
+}
+
+// statusBox is the light box under the map, in terminal text.
 func (a *App) statusBox(w *bufio.Writer, th Theme) {
 	paper := bgSeq(th.Paper)
 	for r := a.mapRows + 1; r <= a.rows; r++ {
@@ -626,35 +714,22 @@ func (a *App) statusBox(w *bufio.Writer, th Theme) {
 	faint := fgSeq(th.Faint)
 	type entry struct{ plain, styled string }
 	var entries []entry
-	for _, t := range a.sc.Trains {
-		ag := t.Agent
-		if ag == nil {
+	for _, b := range a.boxEntries(th) {
+		if b.code == "" {
+			entries = append(entries, entry{b.tag, faint + "\x1b[3m" + b.tag + "\x1b[23m"})
 			continue
 		}
-		ln := t.Line
-		tag := clip(ag.Name, 16)
-		e := entry{ln.Code + " " + tag,
-			fgSeq(ln.Color) + "\x1b[1m" + ln.Code + "\x1b[22m " + faint + "\x1b[3m" + tag + "\x1b[23m"}
-		note, col, bold := "", th.Faint, ""
-		switch {
-		case ag.State == stateHeld:
-			note, col, bold = "needs approval", alarm, "\x1b[1m"
-		case ag.State == stateLost:
-			note = "disconnected"
-		case time.Since(ag.Back) < 5*time.Second:
-			note, col = "reconnected", ln.Color
-		case ag.State == stateWorking && time.Since(ag.Prompted) < 5*time.Second:
-			note, col = "prompted", ln.Color
-		}
-		if note != "" {
-			e.plain += " · " + note
-			e.styled += faint + " · " + fgSeq(col) + bold + note + "\x1b[22m"
+		e := entry{b.code + " " + b.tag,
+			fgSeq(b.col) + "\x1b[1m" + b.code + "\x1b[22m " + faint + "\x1b[3m" + b.tag + "\x1b[23m"}
+		if b.note != "" {
+			bold := ""
+			if b.alert {
+				bold = "\x1b[1m"
+			}
+			e.plain += " · " + b.note
+			e.styled += faint + " · " + fgSeq(b.noteCol) + bold + b.note + "\x1b[22m"
 		}
 		entries = append(entries, e)
-	}
-	if len(entries) == 0 {
-		s := "No agents connected yet · esc, then Connect an agent"
-		entries = append(entries, entry{s, faint + "\x1b[3m" + s + "\x1b[23m"})
 	}
 
 	// Fill two rows, left to right.
@@ -676,13 +751,7 @@ func (a *App) statusBox(w *bufio.Writer, th Theme) {
 		widths[r] += n
 		rows[r] = append(rows[r], e)
 	}
-	keys := "esc menu · t theme · q quit"
-	if a.sc == a.demo {
-		keys = "esc menu · a approve · t theme · q quit"
-	}
-	if a.paused {
-		keys = "paused · " + keys
-	}
+	keys := a.boxKeys()
 	bw := max(widths[0], widths[1], len([]rune(keys))+2) + 4 // box width, borders included
 	edge := fgSeq(th.Faint.Mix(th.Paper, 0.55))
 	fmt.Fprintf(w, "\x1b[%d;2H%s%s╭%s╮", a.mapRows+1, paper, edge, strings.Repeat("─", bw-2))
@@ -705,7 +774,7 @@ var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 // snapshot renders the demo `at` seconds in (or, with TRACKSIDE_SNAPSHOT=live,
 // the live map from the events file) to a file, for checking the look
 // without a terminal.
-func snapshot(th Theme, path, size, screen string, at float64, calm bool) error {
+func snapshot(th Theme, path, size, cell, screen string, at float64, calm bool) error {
 	sc, live := NewScene(), NewScene()
 	app := &App{sc: sc, demo: sc, live: live, screen: screen}
 	if os.Getenv("TRACKSIDE_SNAPSHOT") == "live" {
@@ -722,6 +791,7 @@ func snapshot(th Theme, path, size, screen string, at float64, calm bool) error 
 		app.sc, sc = live, live
 	} else {
 		d := NewDemo()
+		d.Start = time.Now().Add(-time.Duration(at * float64(time.Second)))
 		for t := 0.0; t < at; t += 1.0 / 30 {
 			for _, e := range d.Tick(1.0 / 30) {
 				sc.Apply(e)
@@ -741,10 +811,34 @@ func snapshot(th Theme, path, size, screen string, at float64, calm bool) error 
 		if x == 0 {
 			x, y = 1400, 840
 		}
-		r := NewRenderer(sc, x, y, pixelStyle, th, sc.LineStyles())
+		// Lay the window out in cells as a terminal would, then draw what
+		// pixel mode shows: the map, stripes and trains, then the text images.
+		// (The menu card is terminal text, so it isn't in the picture.)
+		var cw, ch int
+		if _, err := fmt.Sscanf(cell, "%dx%d", &cw, &ch); err != nil || cw < 1 || ch < 1 {
+			return fmt.Errorf("bad -cell %q", cell)
+		}
+		app.mode, app.cellW, app.cellH = "pixel", float64(cw), float64(ch)
+		app.cols, app.rows = x/cw, y/ch
+		app.mapRows = max(app.rows-4, 4)
+		if f := loadFont(); f != nil {
+			app.ty = NewType(f)
+		}
+		r := NewRenderer(sc, app.cols*cw, app.mapRows*ch, pixelStyle, th, sc.LineStyles())
+		r.Dim = dimFor(screen)
+		app.r = r
+		comp := r.Composite(sc, true)
+		comp.Tint(th.Paper, r.Dim)
+		x, y = r.W, app.rows*ch
+		frame := NewCanvas(x, y)
+		frame.Fill(th.Paper)
+		copy(frame.Pix, comp.Pix)
+		if app.ty != nil {
+			for _, s := range app.textSprites(th) {
+				frame.Blit(s.draw(), int(s.x), int(s.y))
+			}
+		}
 		rgb := make([]byte, x*y*3)
-		frame := r.Composite(sc, true)
-		frame.Tint(th.Paper, dimFor(screen))
 		frame.RGB8(rgb)
 		img := image.NewRGBA(image.Rect(0, 0, x, y))
 		for i, j := 0, 0; i < len(rgb); i, j = i+3, j+4 {

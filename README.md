@@ -1,0 +1,187 @@
+# Trackside
+
+Watch your AI agents run like trains. Each agent is a line on a subway map in
+your terminal, and its train moves as the agent works.
+
+![Trackside showing eight agents, one waiting for approval](docs/trackside.png)
+
+Trackside is early. It works with Claude Code today, and anything else that
+can run a command can join through `trackside emit`. It has been tested on
+macOS in Ghostty.
+
+## Reading the map
+
+| On the map | Means |
+| --- | --- |
+| A solid line with an outlined train | An agent is connected and resting |
+| The train fills in and moves one station per step | The agent is working (a step is one tool call) |
+| Candy-cane stripes crawl along the line | The agent is waiting for you to approve something |
+| A dashed line with no train | The agent disconnected. Its line is kept for 15 minutes, so it comes back to the same one |
+| A faint dotted line | A free line, with no agent on it |
+
+Each line is marked with a letter in a coloured ring, in the style of the
+Tokyo Metro, and tagged with what the agent is (its folder's name). The box
+under the map lists every line, and adds a word when something needs saying:
+*prompted*, *needs approval*, *disconnected* or *reconnected*.
+
+## What you need
+
+- **Go 1.27 or later**, to build it.
+- **A terminal with the Kitty graphics protocol**, such as Ghostty or Kitty,
+  for the full map. Other terminals get a rougher version drawn in braille
+  characters.
+- **macOS** for the map's text in Helvetica Neue Condensed. Elsewhere, and in
+  braille mode, text uses your terminal's font.
+- macOS or Linux.
+
+## Build and run
+
+```bash
+go build -o trackside .
+./trackside
+```
+
+If any agent is connected, Trackside opens on the live map. If none are, it
+opens on a menu over a running demo. To go straight to the demo:
+
+```bash
+./trackside -demo
+```
+
+## Connect Claude Code
+
+```bash
+./trackside setup claude
+```
+
+This adds Trackside's hooks to your Claude Code settings
+(`~/.claude/settings.json`). It shows you the change and asks before saving,
+keeps a backup of the old file, and leaves every other setting and hook alone.
+It also copies Trackside to `~/.trackside/bin/trackside`, which is what the
+hooks run. Run setup again after rebuilding to refresh that copy.
+
+Then start Claude Code in any folder. Each session gets its own line.
+
+- **Try it on one project first:** `./trackside setup claude -project DIR`
+  puts the hooks in `DIR/.claude/settings.local.json` instead.
+- **See the hooks without changing anything:** add `-print`.
+- **Take them out again:** add `-remove` (with the same `-project`, if you
+  used one).
+
+### What the hooks record
+
+For each event, only:
+- Claude Code's session ID and process ID.
+- The agent's name: the session's title if Claude Code sends one, otherwise
+  the folder's name.
+- The tool's name, plus a short label: a file's name, a command's first word,
+  or a website's host.
+
+Never your prompts, commands, file contents or Claude's replies.
+
+Events are appended to `~/.trackside/events.jsonl`, which only your user can
+read, and the file is rotated at 4 MB. The hooks run in the background, print
+nothing and always succeed, so they can't change what Claude does.
+
+## Other agents
+
+Any agent that can run a command when something happens can appear on the
+map:
+
+```bash
+trackside emit -agent my-session -name myproject -kind hello -pid 4242
+trackside emit -agent my-session -kind prompt
+trackside emit -agent my-session -kind step -label "Edit · main.go"
+trackside emit -agent my-session -kind rest
+trackside emit -agent my-session -kind bye
+```
+
+| Kind | When to send it |
+| --- | --- |
+| `hello` | The agent started |
+| `prompt` | It was given work |
+| `step` | It started a step (a tool call, say) |
+| `step_done` | A step finished. Use `-reason interrupt` if it was cut short |
+| `held` | It's waiting for approval |
+| `rest` | It finished and is waiting for its next prompt |
+| `bye` | It ended |
+
+`-agent` is any ID that stays the same for the whole session. With `-pid`,
+Trackside notices if the agent's process dies without sending `bye`. Keep
+secrets out of labels. `trackside emit -help` lists everything.
+
+## Keys
+
+| Key | On the map |
+| --- | --- |
+| `esc` | Back to the menu |
+| `t` | Switch theme (light "day" or dark "cyber") |
+| `m` | Switch between pixels and braille |
+| `space` | Pause |
+| `a` | Approve the demo's waiting agent |
+| `q` | Quit |
+
+On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `4`.
+
+## Options
+
+| Option | Does |
+| --- | --- |
+| `-theme day` or `-theme cyber` | Pick the theme to start with |
+| `-calm` | Reduce motion: no pulsing rings, and the stripes stand still |
+| `-mode pixel` or `-mode braille` | Force a renderer (the default, `auto`, picks for you) |
+| `-demo` | Open straight on the demo |
+| `-fps 60` | Frames per second |
+| `-inline` | Send images inline instead of through temporary files |
+
+**Snapshots.** To render one frame to a file without a terminal (handy for
+checking the look):
+
+```bash
+./trackside -snapshot map.png -at 8 -size 1600x952 -cell 16x34
+```
+
+That's the demo 8 seconds in, laid out as a 1600 × 952 pixel window with
+16 × 34 pixel character cells. A `.txt` file gives the braille version
+instead. Set `TRACKSIDE_SNAPSHOT=live` to render the live map rather than the
+demo.
+
+**Environment variables:**
+- `TRACKSIDE_DEBUG=1` logs which fields each hook received, and which process
+  was picked, to `~/.trackside/hook-keys.log`. It never logs the values.
+- `TRACKSIDE_FONT=terminal` turns off Helvetica and uses the terminal's font.
+
+## How it works
+
+Agents never talk to Trackside directly. Their hooks append events to
+`~/.trackside/events.jsonl`, and Trackside follows that file. On launch it
+replays recent events, so agents already running show up straight away. Each
+agent's events drive a small state machine (resting, working, needs approval,
+disconnected), and every couple of seconds Trackside checks that each agent's
+process is still alive.
+
+The map is drawn once, at your window's real pixel size, and sent to the
+terminal as a single image. Trains, rings, stripes and labels are small
+images, made once and then only moved, so a frame costs about a millisecond.
+
+| File | What's in it |
+| --- | --- |
+| `scene.go` | The map: lines, stations, river and parks |
+| `live.go` | Agent states, and how events move the trains |
+| `events.go`, `emit.go` | The events file and the `emit` command |
+| `claude.go`, `setup.go` | The Claude Code hooks, and setting them up |
+| `render.go`, `raster.go` | Drawing the map, in pixels and in braille |
+| `stripes.go` | Candy-cane stripes for agents waiting for approval |
+| `font.go`, `text.go` | Text in Helvetica Neue Condensed |
+| `terminal.go` | The Kitty graphics protocol |
+| `main.go`, `menu.go`, `demo.go` | The program, its menu, and the demo |
+
+Run the tests with `go test ./...`.
+
+## Known gaps
+
+- If you press Esc while Claude is replying, Claude Code doesn't report it.
+  The train can keep showing "working" for up to about a minute, until Claude
+  reports that it's idle.
+- The menu card still uses the terminal's font.
+- So far tested only with Claude Code, in Ghostty on macOS.

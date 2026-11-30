@@ -75,7 +75,8 @@ type tempFile struct {
 }
 
 type kitty struct {
-	useFile bool
+	useFile bool // send big images through temp files
+	inline  bool // the terminal takes images sent inline
 	pending []tempFile
 	placed  map[int]int // slot -> image id currently shown there
 }
@@ -92,6 +93,19 @@ func (k *kitty) upload(w *bufio.Writer, id, format, iw, ih int, data []byte) err
 		fmt.Fprintf(w, "\x1b_Ga=t,f=%d,s=%d,v=%d,t=t,i=%d,q=2;%s\x1b\\", format, iw, ih, id, b64(name))
 		return nil
 	}
+	return k.uploadInline(w, id, format, iw, ih, data)
+}
+
+// uploadSmall sends a small image (a stripe tile, a label) inline when the
+// terminal takes that: quicker than a temp file for each one.
+func (k *kitty) uploadSmall(w *bufio.Writer, id, format, iw, ih int, data []byte) error {
+	if k.inline {
+		return k.uploadInline(w, id, format, iw, ih, data)
+	}
+	return k.upload(w, id, format, iw, ih, data)
+}
+
+func (k *kitty) uploadInline(w *bufio.Writer, id, format, iw, ih int, data []byte) error {
 	var zb bytes.Buffer
 	zw, _ := zlib.NewWriterLevel(&zb, zlib.BestSpeed)
 	zw.Write(data)

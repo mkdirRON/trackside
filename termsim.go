@@ -1,9 +1,17 @@
 package main
 
 import (
+	"image"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
 )
 
 // termGrid is a tiny terminal: just enough of one to replay what Trackside
@@ -130,15 +138,53 @@ func (g *termGrid) csi(params string, final byte) {
 	}
 }
 
-// Render draws the grid with cells cw x ch pixels: braille as dots, other
-// characters in the terminal font.
+// brailleFontFile is the font macOS Terminal draws braille with: its
+// monospaced fonts have no braille, so it falls back to this one. Its dots
+// sit well inside the cell, so there are gaps between neighbouring cells,
+// and a line of braille looks dotted rather than solid.
+const brailleFontFile = "/System/Library/Fonts/Apple Braille.ttf"
+
+var (
+	brailleOnce sync.Once
+	brailleFont *sfnt.Font
+)
+
+// appleBraille is macOS Terminal's braille font, or nil if it isn't here.
+func appleBraille() *sfnt.Font {
+	brailleOnce.Do(func() {
+		data, err := os.ReadFile(brailleFontFile)
+		if err != nil {
+			return
+		}
+		relabelCmaps(data)
+		if f, err := sfnt.Parse(data); err == nil {
+			brailleFont = f
+		}
+	})
+	return brailleFont
+}
+
+// Render draws the grid with cells cw x ch pixels, as macOS Terminal would:
+// text in the terminal font (Menlo, sized so a letter fills a cell), braille
+// in Apple Braille at the same size, on the same baseline. Without those
+// fonts, braille is drawn as evenly spaced dots and other text is left out.
 func (g *termGrid) Render(ty *Type, cw, ch int) *Canvas {
 	c := NewCanvas(g.cols*cw, g.rows*ch)
 	size := 0.0
+	var dots font.Face // braille, from Apple Braille
+	base := float64(ch) * 0.75
 	if ty != nil {
 		size = ty.EmForCell(float64(cw))
+		if f := appleBraille(); f != nil {
+			dots, _ = opentype.NewFace(f, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingNone})
+		}
+		if fc := ty.face(ty.set.regular, size); fc != nil {
+			m := fc.Metrics()
+			asc, desc := float64(m.Ascent)/64, float64(m.Descent)/64
+			base = asc + (float64(ch)-asc-desc)/2 // any extra line height is shared above and below
+		}
 	}
-	dot := 0.36 * min(float64(cw)/2, float64(ch)/4)
+	disc := 0.36 * min(float64(cw)/2, float64(ch)/4)
 	for row := 0; row < g.rows; row++ {
 		for col := 0; col < g.cols; col++ {
 			cell := g.cells[row*g.cols+col]
@@ -149,20 +195,38 @@ func (g *termGrid) Render(ty *Type, cw, ch int) *Canvas {
 				}
 			}
 			switch {
+			case cell.r >= 0x2800 && cell.r <= 0x28ff && dots != nil:
+				drawGlyph(c, dots, x0, y0, cw, ch, base, cell.r, cell.fg)
 			case cell.r >= 0x2800 && cell.r <= 0x28ff:
 				bits := int(cell.r - 0x2800)
 				for dy := 0; dy < 4; dy++ {
 					for dx := 0; dx < 2; dx++ {
 						if bits&brailleBit[dy][dx] != 0 {
-							c.Disc(float64(x0)+(float64(dx)+0.5)*float64(cw)/2, float64(y0)+(float64(dy)+0.5)*float64(ch)/4, dot, cell.fg, 1)
+							c.Disc(float64(x0)+(float64(dx)+0.5)*float64(cw)/2, float64(y0)+(float64(dy)+0.5)*float64(ch)/4, disc, cell.fg, 1)
 						}
 					}
 				}
 			case cell.r != ' ' && ty != nil:
 				run := textRun{text: string(cell.r), size: size, col: cell.fg, bold: cell.bold, italic: cell.italic}
-				ty.Draw(c, float64(x0), float64(y0)+float64(ch)*0.5+ty.CapHeight(size)/2, run, 1)
+				ty.Draw(c, float64(x0), float64(y0)+base, run, 1)
 			}
 		}
 	}
 	return c
+}
+
+// drawGlyph paints one character in face fc into the cell at (x0, y0), its
+// baseline `base` pixels down from the cell's top. Like a terminal, it
+// clips the character to its cell.
+func drawGlyph(c *Canvas, fc font.Face, x0, y0, cw, ch int, base float64, r rune, col RGB) {
+	mask := image.NewAlpha(image.Rect(0, 0, cw, ch))
+	d := font.Drawer{Dst: mask, Src: image.Opaque, Face: fc, Dot: fixed.Point26_6{Y: fixed.Int26_6(base * 64)}}
+	d.DrawString(string(r))
+	for y := 0; y < ch; y++ {
+		for x := 0; x < cw; x++ {
+			if a := mask.Pix[y*mask.Stride+x]; a > 0 {
+				c.put(x0+x, y0+y, col, float32(a)/255)
+			}
+		}
+	}
 }

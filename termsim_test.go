@@ -23,3 +23,32 @@ func TestTermGridReplaysOutput(t *testing.T) {
 		t.Errorf("rendered %dx%d", c.W, c.H)
 	}
 }
+
+// Drawn in macOS Terminal's braille font, a full braille cell's dots sit
+// inside the cell, leaving a gap at its edges, as they do in Terminal.
+func TestTermGridDrawsBrailleLikeTerminal(t *testing.T) {
+	set := loadFont()
+	if set == nil || appleBraille() == nil {
+		t.Skip("Menlo or Apple Braille isn't on this system")
+	}
+	paper, ink := RGB{1, 1, 1}, RGB{0, 0, 0}
+	g := newTermGrid(1, 1, ink, paper)
+	g.Write([]byte("⣿"))
+	const cw, ch = 16, 32
+	c := g.Render(NewType(set), cw, ch)
+	inked := func(x, y int) bool { return c.Pix[(y*c.W+x)*4] < 0.9 }
+	dots := 0
+	for y := 0; y < ch; y++ {
+		for x := 0; x < cw; x++ {
+			if inked(x, y) {
+				dots++
+				if x == 0 || y == 0 || x == cw-1 || y == ch-1 {
+					t.Fatalf("a dot touches the cell's edge at (%d, %d): neighbouring cells would join up", x, y)
+				}
+			}
+		}
+	}
+	if dots < 20 {
+		t.Errorf("only %d inked pixels: the braille didn't draw", dots)
+	}
+}

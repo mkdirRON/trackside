@@ -44,10 +44,16 @@ Trackside draws the map two ways:
   such as Ghostty and Kitty. The map is drawn as real images at your
   screen's resolution: smooth lines, trains with windows, and labels that
   sit in the map.
-- **Braille**, in any other terminal. Each character cell holds a 2 × 4
-  grid of braille dots, so the same map is drawn in dots.
+- **Braille**, in any other terminal. Each character holds a 2 × 4 grid of
+  braille dots, so the map is drawn in dots. How it looks depends on how
+  your terminal draws braille. macOS Terminal draws it with its braille
+  font, whose dots sit well inside each character, so lines come out as
+  small clusters of dots with gaps between them.
 
-![The same map in braille mode](docs/trackside-braille.png)
+![The same map in braille mode, as macOS Terminal draws it: each line is a row of small clusters of dots](docs/trackside-braille.png)
+
+*Braille mode in macOS Terminal, in the same size window as the picture at
+the top.*
 
 Trackside checks what your terminal can do when it starts and picks pixels
 if it can. To switch at any time, choose **Display** on the main menu, or
@@ -182,7 +188,8 @@ checking the look):
 
 That's the demo 8 seconds in, laid out as a 1600 × 952 pixel window with
 16 × 34 pixel character cells. Add `-mode braille` for a picture of braille
-mode, or use a `.txt` file to get the braille as text. Set `TRACKSIDE_SNAPSHOT=live` to render the live map rather than the
+mode as macOS Terminal draws it (in its braille font, so the picture matches
+what you'd see there), or use a `.txt` file to get the braille as text. Set `TRACKSIDE_SNAPSHOT=live` to render the live map rather than the
 demo.
 
 **Environment variables:**

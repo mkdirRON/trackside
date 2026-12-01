@@ -202,6 +202,46 @@ func backupPath(path string) string {
 	return path + ".trackside-backup-" + time.Now().Format("20060102-150405")
 }
 
+// refreshHookCopy keeps the copy of Trackside that agents' hooks run up to
+// date. When an agent's hooks are set up and this program is a newer build
+// than the copy, it replaces the copy, so a rebuild reaches the hooks
+// without running setup again. An older build never replaces a newer copy.
+// It reports whether it replaced the copy.
+func refreshHookCopy() (bool, error) {
+	setUp := false
+	for _, ag := range connectAgents {
+		if ag.installed() {
+			setUp = true
+		}
+	}
+	if !setUp {
+		return false, nil
+	}
+	dst := installedBinary()
+	src, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	if src, err = filepath.EvalSymlinks(src); err != nil || src == dst { // running the copy itself
+		return false, err
+	}
+	si, err := os.Stat(src)
+	if err != nil {
+		return false, err
+	}
+	if di, err := os.Stat(dst); err == nil { // no copy at all: put one there
+		if !si.ModTime().After(di.ModTime()) {
+			return false, nil // the copy is as new
+		}
+		a, errA := os.ReadFile(src)
+		b, errB := os.ReadFile(dst)
+		if errA == nil && errB == nil && bytes.Equal(a, b) {
+			return false, nil
+		}
+	}
+	return true, installSelf(dst)
+}
+
 // installSelf copies this program to a fixed place for the hooks to run, so
 // moving or renaming the folder Trackside was built in can't break them.
 func installSelf(dst string) error {

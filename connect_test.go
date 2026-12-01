@@ -302,3 +302,145 @@ func TestConnectCardsFit(t *testing.T) {
 		check("failed")
 	}
 }
+
+// cardFits checks the card on screen fits inside its border and a 24-row
+// window.
+func cardFits(t *testing.T, a *App, name string) {
+	t.Helper()
+	labels := a.panel(themes["cyber"])
+	if len(labels) > 20 {
+		t.Errorf("%s: the card is %d rows tall", name, len(labels))
+	}
+	for _, l := range labels {
+		if n := utf8.RuneCountInString(l.plain); n != l.width {
+			t.Errorf("%s: a row is %d wide, the card %d: %q", name, n, l.width, l.plain)
+		}
+	}
+}
+
+// Disconnect all takes the hooks out of every agent that's set up, after y,
+// with a backup of each file.
+func TestConnectDisconnectsAll(t *testing.T) {
+	home := isolateHome(t)
+	claude, codex := claudeSettings(home), filepath.Join(home, ".codex", "hooks.json")
+	writeFile(t, claude, `{"model": "opus"}`)
+	a := newConnectApp()
+	for i := range connectAgents { // set both up
+		a.openConnect()
+		a.conn.sel = i
+		a.connectKey("enter")
+		a.connectKey("y")
+	}
+	a.openConnect()
+	a.conn.sel = 0
+	if a.listRows() != 3 {
+		t.Fatalf("the list should offer Disconnect all: %d rows", a.listRows())
+	}
+	a.connectKey("down")
+	a.connectKey("down")
+	cardFits(t, a, "list")
+	a.connectKey("enter")
+	if a.conn.step != stepConfirm || !a.conn.all || len(a.conn.plans) != 2 {
+		t.Fatalf("step %s, all %v, %d plans", a.conn.step, a.conn.all, len(a.conn.plans))
+	}
+	cardFits(t, a, "confirm all")
+	if b, _ := os.ReadFile(claude); !isOurs(b) {
+		t.Fatal("nothing should change before y")
+	}
+	a.connectKey("y")
+	cardFits(t, a, "all removed")
+	for _, path := range []string{claude, codex} {
+		b, _ := os.ReadFile(path)
+		if isOursFor(claudeAgent, b) || isOursFor(codexAgent, b) {
+			t.Errorf("%s still has Trackside's hooks: %s", path, b)
+		}
+		if len(backups(t, path)) == 0 {
+			t.Errorf("%s: no backup", path)
+		}
+	}
+	if b, _ := os.ReadFile(claude); !strings.Contains(string(b), `"model"`) {
+		t.Errorf("other settings should stay: %s", b)
+	}
+	if a.conn.step != stepRemoved || a.listRows() != 2 || a.conn.sel != 0 {
+		t.Errorf("step %s, %d rows, row %d highlighted", a.conn.step, a.listRows(), a.conn.sel)
+	}
+}
+
+// If one file can't be changed, the ones before it stay disconnected, the
+// broken one is left exactly as it is, and the card says which is which.
+func TestConnectDisconnectAllStopsAtABrokenFile(t *testing.T) {
+	home := isolateHome(t)
+	codex := filepath.Join(home, ".codex", "hooks.json")
+	a := newConnectApp()
+	for i := range connectAgents {
+		a.openConnect()
+		a.conn.sel = i
+		a.connectKey("enter")
+		a.connectKey("y")
+	}
+	a.openConnect()
+	a.conn.sel = len(connectAgents)
+	a.connectKey("enter")
+	const broken = `{"hooks": [`
+	writeFile(t, codex, broken) // meanwhile
+	a.connectKey("y")
+	if a.conn.step != stepFailed || !strings.Contains(a.conn.err, "Claude Code disconnected, but not Codex") {
+		t.Fatalf("step %s, error %q", a.conn.step, a.conn.err)
+	}
+	cardFits(t, a, "failed")
+	if b, _ := os.ReadFile(claudeSettings(home)); isOurs(b) {
+		t.Error("Claude Code should be disconnected")
+	}
+	if b, _ := os.ReadFile(codex); string(b) != broken {
+		t.Errorf("the broken file was touched: %s", b)
+	}
+}
+
+// On launch, a newer build replaces the copy of Trackside the hooks run;
+// an older one never does, and nothing happens while no hooks are set up.
+func TestRefreshHookCopy(t *testing.T) {
+	isolateHome(t)
+	copyPath := installedBinary()
+	if done, err := refreshHookCopy(); done || err != nil {
+		t.Fatalf("with no hooks set up: %v, %v", done, err)
+	}
+	if _, err := os.Stat(copyPath); err == nil {
+		t.Fatal("no copy should be made while no hooks are set up")
+	}
+
+	home, _ := os.UserHomeDir()
+	p, err := planHooks(claudeAgent, claudeAgent.userFile(home), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.apply(); err != nil {
+		t.Fatal(err)
+	}
+	self, _ := os.Executable()
+	want, _ := os.ReadFile(self)
+
+	// An old copy, from an earlier build: replaced.
+	writeFile(t, copyPath, "an older build")
+	past := time.Now().Add(-48 * time.Hour)
+	os.Chtimes(copyPath, past, past)
+	if done, err := refreshHookCopy(); !done || err != nil {
+		t.Fatalf("an older copy should be replaced: %v, %v", done, err)
+	}
+	if got, _ := os.ReadFile(copyPath); !bytes.Equal(got, want) {
+		t.Error("the copy isn't this build")
+	}
+	if done, _ := refreshHookCopy(); done {
+		t.Error("an up-to-date copy shouldn't be replaced again")
+	}
+
+	// A copy newer than this build: left alone.
+	writeFile(t, copyPath, "a newer build")
+	future := time.Now().Add(48 * time.Hour)
+	os.Chtimes(copyPath, future, future)
+	if done, _ := refreshHookCopy(); done {
+		t.Error("an older build replaced a newer copy")
+	}
+	if got, _ := os.ReadFile(copyPath); string(got) != "a newer build" {
+		t.Error("the newer copy was changed")
+	}
+}

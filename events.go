@@ -36,6 +36,11 @@ const (
 	KindRest     = "rest"      // it finished and is waiting for its next task
 	KindBye      = "bye"       // the session ended (Reason says how)
 	KindLost     = "lost"      // its process vanished without saying goodbye
+
+	// KindClearMap is Trackside's own, never an agent's: you cleared the
+	// live map. Every agent before it is forgotten, on screen and when the
+	// events file is replayed at launch.
+	KindClearMap = "clear_map"
 )
 
 // dataDir is where Trackside keeps its files: ~/.trackside, private to you.
@@ -153,7 +158,8 @@ func parseEvents(data []byte) []Event {
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		var e Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Agent != "" && e.Kind != "" {
+		// Every event is about an agent, except the map being cleared.
+		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Kind != "" && (e.Agent != "" || e.Kind == KindClearMap) {
 			out = append(out, e)
 		}
 	}

@@ -124,29 +124,29 @@ func TestKeyStream(t *testing.T) {
 func TestDisplayItem(t *testing.T) {
 	a := newTestApp()
 	a.mode, a.canPixel = "pixel", true
-	a.sel = 3
-	if items := a.menuItems(); !strings.HasPrefix(items[3], "Display: pixels") {
-		t.Fatalf("item 4 is %q", items[3])
+	a.sel = 4
+	if items := a.menuItems(); !strings.HasPrefix(items[4], "Display: pixels") {
+		t.Fatalf("item 5 is %q", items[4])
 	}
 	if quit, relayout := a.menuKey("enter"); quit || !relayout || a.mode != "braille" {
 		t.Fatalf("enter on Display: quit=%v relayout=%v mode=%s", quit, relayout, a.mode)
 	}
-	a.menuKey("4")
+	a.menuKey("5")
 	if a.mode != "pixel" {
-		t.Fatalf("4 should switch back to pixels, mode=%s", a.mode)
+		t.Fatalf("5 should switch back to pixels, mode=%s", a.mode)
 	}
-	if quit, _ := a.menuKey("5"); !quit {
-		t.Fatal("5 is Quit")
+	if quit, _ := a.menuKey("6"); !quit {
+		t.Fatal("6 is Quit")
 	}
 
 	b := newTestApp()
 	b.mode, b.canPixel = "braille", false
-	b.sel = 3
+	b.sel = 4
 	if _, relayout := b.menuKey("enter"); relayout || b.mode != "braille" {
 		t.Fatal("without image support, Display can't switch to pixels")
 	}
-	if !strings.Contains(b.menuItems()[3], "no image support") {
-		t.Errorf("item 4 should say why: %q", b.menuItems()[3])
+	if !strings.Contains(b.menuItems()[4], "no image support") {
+		t.Errorf("item 5 should say why: %q", b.menuItems()[4])
 	}
 }
 
@@ -165,5 +165,61 @@ func TestMenuOffersToConnectFirst(t *testing.T) {
 	a.screen = screenMenu
 	if _, relayout := a.menuKey("2"); !relayout || a.screen != screenMap || a.sc != a.live {
 		t.Errorf("2 should open the live map: screen %s", a.screen)
+	}
+}
+
+// Clear the live map asks first, then takes every agent off the map, and
+// they stay off when Trackside starts again; one still running comes back
+// on its next event.
+func TestClearTheLiveMap(t *testing.T) {
+	isolateHome(t)
+	a := newTestApp()
+	for _, e := range []Event{
+		{Source: "claude-code", Agent: "s1", Name: "one", Kind: KindHello},
+		{Source: "codex", Agent: "s2", Name: "two", Kind: KindHello},
+	} {
+		e.Time = time.Now()
+		if err := AppendEvent(e); err != nil {
+			t.Fatal(err)
+		}
+		a.live.Apply(e)
+	}
+	a.sel = 3
+	if items := a.menuItems(); items[3] != "Clear the live map" {
+		t.Fatalf("item 4 is %q", items[3])
+	}
+	a.menuKey("enter")
+	if a.screen != screenClear {
+		t.Fatalf("enter should ask first, screen %s", a.screen)
+	}
+	cardFits(t, a, "clear")
+	a.menuKey("esc")
+	if onMap, _ := a.live.Agents(); a.screen != screenMenu || onMap != 2 {
+		t.Fatalf("esc should cancel: screen %s, %d agents", a.screen, onMap)
+	}
+	a.menuKey("4")
+	a.menuKey("x")
+	if onMap, _ := a.live.Agents(); onMap != 2 {
+		t.Fatal("only y should clear")
+	}
+	if _, relayout := a.menuKey("y"); !relayout || a.screen != screenMenu {
+		t.Errorf("after y: screen %s", a.screen)
+	}
+	if onMap, _ := a.live.Agents(); onMap != 0 {
+		t.Errorf("%d agents still on the map", onMap)
+	}
+
+	// Starting again: the events file is replayed, and the clear holds.
+	later := NewScene()
+	_, recent := OpenTail(eventsPath(), 12*time.Hour)
+	for _, e := range recent {
+		later.Apply(e)
+	}
+	if onMap, _ := later.Agents(); onMap != 0 {
+		t.Errorf("after a restart, %d agents are back", onMap)
+	}
+	later.Apply(Event{Time: time.Now(), Source: "claude-code", Agent: "s1", Name: "one", Kind: KindStep, Label: "Read"})
+	if onMap, _ := later.Agents(); onMap != 1 {
+		t.Errorf("a running agent should come back on its next event: %d on the map", onMap)
 	}
 }

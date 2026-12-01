@@ -125,6 +125,8 @@ func (sc *Scene) Apply(e Event) {
 			return
 		}
 		sc.setState(t, stateLost, now)
+	case KindClearMap:
+		sc.ClearAgents()
 	case KindLost:
 		if t != nil {
 			sc.setState(t, stateLost, now)
@@ -271,6 +273,19 @@ func (sc *Scene) DropLost() {
 			sc.Styles++
 		}
 	}
+}
+
+// ClearAgents takes every agent off the map, and forgets which line each
+// ran on. One that's still running comes back on its next event.
+func (sc *Scene) ClearAgents() {
+	for _, t := range sc.Trains {
+		if t.Agent != nil {
+			t.Agent = nil
+			sc.Styles++
+		}
+	}
+	sc.lastLine = map[string]int{}
+	sc.Overflow = 0
 }
 
 // Agents counts agents on the map, and how many of them are connected.

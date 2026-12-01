@@ -163,6 +163,9 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	if !term.IsTerminal(fd) {
 		return fmt.Errorf("run this in a terminal (or use -snapshot)")
 	}
+	if done, err := refreshHookCopy(); done || err != nil { // after a rebuild, the hooks run this build too
+		debugf("refreshed the hooks' copy of Trackside: %v (error: %v)", done, err)
+	}
 	old, err := term.MakeRaw(fd)
 	if err != nil {
 		return err

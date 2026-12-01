@@ -95,9 +95,13 @@ Codex, and how each stands on your Mac.
    marked *connected*. Each session gets its own line. For Codex, first
    trust the hooks in Codex (see below).
 
-On an agent that's already set up, `enter` refreshes Trackside's copy (do this
-after rebuilding Trackside) and waits for a signal to check everything works.
-`d` disconnects an agent, again only after `y`.
+On an agent that's already set up, `enter` checks everything works: it
+refreshes Trackside's copy and waits for a signal. `d` disconnects an agent,
+again only after `y`. **Disconnect all agents**, at the end of the list, takes
+the hooks out of every agent that has them, with a backup of each file.
+
+You don't need to refresh the copy after rebuilding Trackside: when you start
+a newer build, it replaces the copy itself.
 
 The Connect screen sets up hooks for every project. The `setup` command below
 does the same from a terminal, and can also set up just one project.
@@ -112,7 +116,7 @@ This adds Trackside's hooks to your Claude Code settings
 (`~/.claude/settings.json`). It shows you the change and asks before saving,
 keeps a backup of the old file, and leaves every other setting and hook alone.
 It also copies Trackside to `~/.trackside/bin/trackside`, which is what the
-hooks run. Run setup again after rebuilding to refresh that copy.
+hooks run. When you start a newer build, Trackside refreshes that copy itself.
 
 Then start Claude Code in any folder. Each session gets its own line.
 
@@ -191,8 +195,11 @@ secrets out of labels. `trackside emit -help` lists everything.
 | `a` | Approve the demo's waiting agent |
 | `q` | Quit |
 
-On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `5`.
+On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `6`.
 **Display** on the menu switches between pixels and braille too.
+**Clear the live map** takes every agent's line off the live map, and they
+stay off when Trackside starts again. It asks first. Hooks stay set up, so an
+agent that's still running comes back the next time it does something.
 
 On the Connect screen, `↑` `↓` choose an agent, `enter` connects it (or
 checks it, if it's set up already), `d` disconnects it, `y` saves, `v` shows

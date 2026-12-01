@@ -32,8 +32,10 @@ const (
 
 type connectState struct {
 	step    string
-	sel     int        // the agent highlighted in the list
-	remove  bool       // the confirm card is for disconnecting
+	sel     int  // the row highlighted in the list: an agent, or (after them) disconnecting all
+	remove  bool // the confirm card is for disconnecting
+	all     bool // ...every agent that's set up, with plans
+	plans   []hookChange
 	details bool       // the confirm card shows the details of the change
 	plan    hookChange // the change on the confirm card (worked out again on saving)
 	heard   string     // who turned up: "planner, on line M"
@@ -64,11 +66,34 @@ func agentStatusOf(ag hookAgent) agentStatus {
 func (a *App) openConnect() {
 	a.screen = screenConnect
 	a.conn = connectState{step: stepList, sel: a.conn.sel}
-	a.conn.status = nil
+	a.refreshStatus()
+}
+
+// refreshStatus reads how each agent stands, and keeps the highlighted row
+// on the list.
+func (a *App) refreshStatus() {
+	a.conn.status = a.conn.status[:0]
 	for _, ag := range connectAgents {
 		a.conn.status = append(a.conn.status, agentStatusOf(ag))
 	}
+	if a.conn.sel >= a.listRows() {
+		a.conn.sel = 0
+	}
 }
+
+// listRows is how many rows the list has: the agents, then "Disconnect
+// all agents" when any is set up.
+func (a *App) listRows() int {
+	for _, st := range a.conn.status {
+		if st.setUp {
+			return len(connectAgents) + 1
+		}
+	}
+	return len(connectAgents)
+}
+
+// allSelected says whether "Disconnect all agents" is highlighted.
+func (a *App) allSelected() bool { return a.conn.sel == len(connectAgents) }
 
 // connectKey handles a key on the Connect screen. It reports whether to quit
 // and whether the screen needs laying out again.
@@ -80,12 +105,14 @@ func (a *App) connectKey(key string) (quit, relayout bool) {
 	back := key == "esc" || key == "b"
 	switch c.step {
 	case stepList:
-		n := len(connectAgents)
+		n := a.listRows()
 		switch {
 		case key == "up" || key == "k":
 			c.sel = (c.sel + n - 1) % n
 		case key == "down" || key == "j":
 			c.sel = (c.sel + 1) % n
+		case (key == "enter" || key == "d") && a.allSelected():
+			a.planAll()
 		case key == "enter":
 			a.planConnect(false)
 		case key == "d" && c.status[c.sel].setUp:
@@ -95,7 +122,9 @@ func (a *App) connectKey(key string) (quit, relayout bool) {
 		}
 	case stepConfirm:
 		switch {
-		case key == "y": // only y saves
+		case key == "y" && c.all: // only y saves
+			a.saveAll()
+		case key == "y":
 			a.saveConnect()
 		case key == "v" && !c.remove:
 			c.details = !c.details
@@ -139,7 +168,7 @@ func (a *App) planConnect(remove bool) {
 		return
 	}
 	a.conn.plan, a.conn.remove, a.conn.details, a.conn.step = p, remove, false, stepConfirm
-	a.conn.note = ""
+	a.conn.all, a.conn.note = false, ""
 	if !remove {
 		a.conn.note = untilde(ag.note(p.path))
 	}
@@ -167,9 +196,54 @@ func (a *App) saveConnect() {
 	if c.remove {
 		c.step = stepRemoved
 	}
+	a.refreshStatus()
+}
+
+// planAll works out taking Trackside's hooks out of every agent that's set
+// up, for the confirm card. Nothing is saved yet.
+func (a *App) planAll() {
+	home, _ := os.UserHomeDir()
+	var plans []hookChange
 	for i, ag := range connectAgents {
-		c.status[i] = agentStatusOf(ag)
+		if !a.conn.status[i].setUp {
+			continue
+		}
+		p, err := planHooks(ag, ag.userFile(home), true)
+		if err != nil {
+			a.conn.plan.ag, a.conn.plan.path = ag, ag.userFile(home)
+			a.failConnect(err)
+			return
+		}
+		plans = append(plans, p)
 	}
+	a.conn.plans, a.conn.all, a.conn.remove, a.conn.details, a.conn.step = plans, true, true, false, stepConfirm
+}
+
+// saveAll disconnects every agent on the confirm card, one file at a time,
+// each read again first. If one fails, the ones before it stay
+// disconnected, and the card says so.
+func (a *App) saveAll() {
+	c := &a.conn
+	var done []string
+	for i, old := range c.plans {
+		p, err := planHooks(old.ag, old.path, true)
+		if err == nil && len(p.events) > 0 {
+			err = p.apply()
+		}
+		if err != nil {
+			c.plan = old
+			if len(done) > 0 {
+				err = fmt.Errorf("%s disconnected, but not %s: %w", strings.Join(done, " and "), old.ag.product, err)
+			}
+			a.refreshStatus()
+			a.failConnect(err)
+			return
+		}
+		c.plans[i] = p
+		done = append(done, old.ag.product)
+	}
+	c.step = stepRemoved
+	a.refreshStatus()
 }
 
 func (a *App) failConnect(err error) {
@@ -229,21 +303,50 @@ func (a *App) connectRows(th Theme, width int) [][2]string {
 	case stepList:
 		title("Connect an agent")
 		add("", "")
-		for i, ag := range connectAgents {
-			name := ag.product + strings.Repeat(" ", max(1, 14-utf8.RuneCountInString(ag.product)))
-			status := a.agentStatusText(i)
+		row := func(i int, s string) {
 			if i == c.sel {
-				add("▸ "+name+status, accent+bold+"▸ "+text+name+"\x1b[22m"+status)
+				add("▸ "+s, accent+bold+"▸ "+text+s)
 			} else {
-				add("  "+name+status, faint+"  "+name+status)
+				add("  "+s, faint+"  "+s)
 			}
+		}
+		for i, ag := range connectAgents {
+			row(i, ag.product+strings.Repeat(" ", max(1, 14-utf8.RuneCountInString(ag.product)))+a.agentStatusText(i))
+		}
+		if a.listRows() > len(connectAgents) {
+			row(len(connectAgents), "Disconnect all agents")
 		}
 		add("", "")
 		para("Other agents: trackside emit -help", faint)
-		keys("enter connect · d disconnect · esc back")
+		if a.allSelected() {
+			keys("enter disconnect all · esc back")
+		} else {
+			keys("enter connect · d disconnect · esc back")
+		}
 
 	case stepConfirm:
 		switch {
+		case c.all && len(c.plans) == 0:
+			title("Nothing to disconnect.")
+			add("", "")
+			para("No agent has Trackside's hooks.", text)
+			keys("esc back")
+		case c.all:
+			title("Disconnect all agents?")
+			add("", "")
+			para("Takes Trackside's hooks out of:", text)
+			for _, p := range c.plans {
+				item := fmt.Sprintf("%s (%d hooks)", tilde(p.path), len(p.events))
+				if utf8.RuneCountInString(item)+2 <= width {
+					add("  "+item, text+"  "+item)
+				} else {
+					para(item, text)
+				}
+			}
+			para("A backup of each file is kept.", text)
+			add("", "")
+			para("New sessions won't show on the map. To take the lines off it too, choose Clear the live map on the menu.", faint)
+			keys("y disconnect all · esc cancel")
 		case c.remove:
 			title("Disconnect " + ag.product + "?")
 			add("", "")
@@ -315,6 +418,19 @@ func (a *App) connectRows(th Theme, width int) [][2]string {
 		keys("enter open the live map · esc back")
 
 	case stepRemoved:
+		if c.all {
+			var paths []string
+			for _, p := range c.plans {
+				paths = append(paths, tilde(p.path))
+			}
+			done("All agents are disconnected.")
+			add("", "")
+			if len(paths) > 0 {
+				para("Trackside's hooks are out of "+strings.Join(paths, " and ")+". The files as they were are kept next to them.", text)
+			}
+			keys("esc back")
+			break
+		}
 		done(ag.product + " is disconnected.")
 		add("", "")
 		if len(c.plan.events) == 0 {

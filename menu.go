@@ -14,6 +14,7 @@ import (
 const (
 	screenMenu    = "menu"
 	screenConnect = "connect"
+	screenClear   = "clear" // asks before clearing the live map
 	screenMap     = "map"
 )
 
@@ -22,6 +23,7 @@ const (
 	itemLive    = "live"
 	itemConnect = "connect"
 	itemDemo    = "demo"
+	itemClear   = "clear"
 	itemDisplay = "display"
 	itemQuit    = "quit"
 )
@@ -30,9 +32,9 @@ const (
 // Trackside started, connecting one comes first.
 func (a *App) menuOrder() []string {
 	if a.connectFirst {
-		return []string{itemConnect, itemLive, itemDemo, itemDisplay, itemQuit}
+		return []string{itemConnect, itemLive, itemDemo, itemClear, itemDisplay, itemQuit}
 	}
-	return []string{itemLive, itemConnect, itemDemo, itemDisplay, itemQuit}
+	return []string{itemLive, itemConnect, itemDemo, itemClear, itemDisplay, itemQuit}
 }
 
 // menuItems are the choices on the menu, as shown; the live map's says how
@@ -55,6 +57,8 @@ func (a *App) menuItems() []string {
 			out = append(out, "Connect an agent")
 		case itemDemo:
 			out = append(out, "Watch the demo")
+		case itemClear:
+			out = append(out, "Clear the live map")
 		case itemDisplay:
 			out = append(out, a.displayItem())
 		case itemQuit:
@@ -190,8 +194,11 @@ func (ks *keyStream) flush(now time.Time) []string {
 // menuKey handles a key on the menu or connect screen. It reports whether to
 // quit and whether the screen needs rebuilding (the map's dimming changes).
 func (a *App) menuKey(key string) (quit, relayout bool) {
-	if a.screen == screenConnect {
+	switch a.screen {
+	case screenConnect:
 		return a.connectKey(key)
+	case screenClear:
+		return a.clearKey(key)
 	}
 	n := len(a.menuItems())
 	switch key {
@@ -199,7 +206,7 @@ func (a *App) menuKey(key string) (quit, relayout bool) {
 		a.sel = (a.sel + n - 1) % n
 	case "down", "j":
 		a.sel = (a.sel + 1) % n
-	case "1", "2", "3", "4", "5":
+	case "1", "2", "3", "4", "5", "6":
 		if i := int(key[0] - '1'); i < n {
 			a.sel = i
 			return a.open()
@@ -220,6 +227,8 @@ func (a *App) open() (quit, relayout bool) {
 	case itemDemo:
 		a.screen, a.sc = screenMap, a.demo
 		return false, true
+	case itemClear:
+		a.screen = screenClear
 	case itemDisplay:
 		return false, a.switchDisplay()
 	case itemQuit:
@@ -240,6 +249,8 @@ func (a *App) panel(th Theme) []label {
 	switch a.screen {
 	case screenConnect:
 		rows = append(rows, a.connectRows(th, inner)...)
+	case screenClear:
+		rows = append(rows, a.clearRows(th, inner)...)
 	default:
 		// The logo is three short stretches of track in the agents' colours.
 		logo := ""
@@ -297,4 +308,63 @@ func (a *App) overlay(th Theme) []label {
 		return a.labels(th)
 	}
 	return a.panel(th)
+}
+
+// clearRows are the card asking before the live map is cleared.
+func (a *App) clearRows(th Theme, width int) [][2]string {
+	bold, faint, text := "\x1b[1m", fgSeq(th.Faint), fgSeq(th.Label)
+	var rows [][2]string
+	para := func(s, style string) {
+		for _, l := range wrap(s, width) {
+			rows = append(rows, [2]string{l, style + l})
+		}
+	}
+	blank := func() { rows = append(rows, [2]string{"", ""}) }
+	para("Clear the live map?", text+bold)
+	blank()
+	onMap, _ := a.live.Agents()
+	if onMap == 0 {
+		para("There are no agents on the live map.", text)
+		blank()
+		para("esc back", faint)
+		return rows
+	}
+	agents := fmt.Sprintf("all %d agents", onMap)
+	if onMap == 1 {
+		agents = "the 1 agent"
+	}
+	para("Takes "+agents+" off the live map, disconnected ones included, and keeps them off when Trackside starts again.", text)
+	blank()
+	para("Hooks stay set up: an agent that's still running comes back the next time it does something.", faint)
+	blank()
+	para("y clear · esc cancel", faint)
+	return rows
+}
+
+// clearKey handles a key on the card asking before the live map is
+// cleared: only y clears.
+func (a *App) clearKey(key string) (quit, relayout bool) {
+	switch key {
+	case "y":
+		if onMap, _ := a.live.Agents(); onMap > 0 {
+			a.clearLiveMap()
+		}
+		a.screen = screenMenu
+		a.sc = a.backdrop() // the demo, now the live map is empty
+		return false, true
+	case "esc", "b", "n":
+		a.screen = screenMenu
+	}
+	return false, false
+}
+
+// clearLiveMap takes every agent off the live map. It's written to the
+// events file too, so they stay off when Trackside starts again (and any
+// other Trackside window clears as well).
+func (a *App) clearLiveMap() {
+	e := Event{Time: time.Now(), Source: "trackside", Kind: KindClearMap}
+	a.live.Apply(e)
+	if err := AppendEvent(e); err != nil {
+		debugf("clearing the live map: %v", err)
+	}
 }

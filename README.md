@@ -53,7 +53,7 @@ Trackside draws the map two ways:
 ![The same map in braille mode, as macOS Terminal draws it: each line is a row of small clusters of dots](docs/trackside-braille.png)
 
 *Braille mode in macOS Terminal, in the same size window as the picture at
-the top. Braille starts in the light theme; press `t` for the dark one.*
+the top.*
 
 Trackside checks what your terminal can do when it starts and picks pixels
 if it can. To switch at any time, choose **Display** on the main menu, or
@@ -172,7 +172,7 @@ On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `5`.
 
 | Option | Does |
 | --- | --- |
-| `-theme day` or `-theme cyber` | Pick the theme to start with. Otherwise pixel mode starts dark ("cyber") and braille light ("day") |
+| `-theme cyber` or `-theme day` | Pick the theme to start with: dark "cyber" (the default) or light "day" |
 | `-calm` | Reduce motion: no pulsing rings, and the stripes stand still |
 | `-mode pixel` or `-mode braille` | Force a renderer (the default, `auto`, picks for you) |
 | `-demo` | Open straight on the demo |

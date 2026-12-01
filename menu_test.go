@@ -131,15 +131,9 @@ func TestDisplayItem(t *testing.T) {
 	if quit, relayout := a.menuKey("enter"); quit || !relayout || a.mode != "braille" {
 		t.Fatalf("enter on Display: quit=%v relayout=%v mode=%s", quit, relayout, a.mode)
 	}
-	if a.theme != "day" {
-		t.Errorf("braille starts in the light theme, got %s", a.theme)
-	}
 	a.menuKey("4")
 	if a.mode != "pixel" {
 		t.Fatalf("4 should switch back to pixels, mode=%s", a.mode)
-	}
-	if a.theme != "cyber" {
-		t.Errorf("pixels start in the dark theme, got %s", a.theme)
 	}
 	if quit, _ := a.menuKey("5"); !quit {
 		t.Fatal("5 is Quit")
@@ -153,14 +147,5 @@ func TestDisplayItem(t *testing.T) {
 	}
 	if !strings.Contains(b.menuItems()[3], "no image support") {
 		t.Errorf("item 4 should say why: %q", b.menuItems()[3])
-	}
-
-	// A theme picked by hand stays put.
-	c := newTestApp()
-	c.mode, c.canPixel, c.theme, c.themeSet = "pixel", true, "day", true
-	c.switchDisplay()
-	c.switchDisplay()
-	if c.mode != "pixel" || c.theme != "day" {
-		t.Errorf("after switching there and back: mode %s, theme %s", c.mode, c.theme)
 	}
 }

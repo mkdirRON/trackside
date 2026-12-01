@@ -45,7 +45,6 @@ func (a *App) displayItem() string {
 }
 
 // switchDisplay flips between pixels and braille, when pixels are possible.
-// Until a theme is picked, the theme follows: dark for pixels.
 func (a *App) switchDisplay() bool {
 	switch {
 	case a.mode == "pixel":
@@ -56,19 +55,7 @@ func (a *App) switchDisplay() bool {
 		return false
 	}
 	a.autoBraille = false // a choice, not a fallback
-	if !a.themeSet {
-		a.theme = defaultTheme(a.mode)
-	}
 	return true
-}
-
-// defaultTheme is the theme a display mode starts in, until one is picked:
-// dark for pixels; braille stays light, as it always was.
-func defaultTheme(mode string) string {
-	if mode == "pixel" {
-		return "cyber"
-	}
-	return "day"
 }
 
 // dimFor is how far the map fades toward the background on each screen.

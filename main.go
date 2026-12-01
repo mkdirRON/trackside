@@ -65,7 +65,7 @@ func main() {
 		}
 	}
 	mode := flag.String("mode", "auto", "auto, pixel or braille")
-	theme := flag.String("theme", "", "day or cyber (default: cyber for pixels, day for braille)")
+	theme := flag.String("theme", "cyber", "cyber (dark) or day (light)")
 	fps := flag.Int("fps", 60, "frames per second")
 	inline := flag.Bool("inline", false, "send images inline instead of through temp files")
 	calm := flag.Bool("calm", false, "reduced motion: no pulse ripples")
@@ -76,7 +76,7 @@ func main() {
 	snapAt := flag.Float64("at", 20, "snapshot this many seconds into the demo")
 	snapCell := flag.String("cell", "14x30", "snapshot cell size in pixels, WxH (.png only)")
 	flag.Parse()
-	if _, ok := themes[*theme]; !ok && *theme != "" {
+	if _, ok := themes[*theme]; !ok {
 		fmt.Fprintln(os.Stderr, "unknown -theme; use day or cyber")
 		os.Exit(2)
 	}
@@ -107,7 +107,6 @@ type App struct {
 	rebuilt      chan *Renderer // a map redrawn in the background (a line changed style)
 	rebuilding   bool
 	theme        string
-	themeSet     bool // the theme was picked (-theme or t), so it no longer follows the display mode
 	mode         string
 	canPixel     bool
 	cols, rows   int
@@ -202,7 +201,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	}
 	debugf("graphics: TERM_PROGRAM %q, inline %v, temp files %v, terminal answered %v", os.Getenv("TERM_PROGRAM"), inlineOK, fileOK, answered)
 	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1), litReady: make(chan litImages, 64),
-		theme: theme, themeSet: theme != "", canPixel: inlineOK || fileOK, screen: screenMenu,
+		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
 		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, none: !inlineOK && !fileOK, placed: map[int]int{}}}
 	app.in = in
 	app.sc = app.backdrop()
@@ -221,9 +220,6 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 		if mode == "pixel" {
 			app.note = " · this terminal can't show images, using braille"
 		}
-	}
-	if !app.themeSet {
-		app.theme = defaultTheme(app.mode)
 	}
 
 	defer func() {
@@ -333,7 +329,7 @@ func (a *App) handleKey(key string) (quit, relayout bool) {
 	case key == "q" || key == "ctrl-c":
 		return true, false
 	case key == "t":
-		a.theme, a.themeSet = nextTheme(a.theme), true
+		a.theme = nextTheme(a.theme)
 		return false, true
 	case key == "m":
 		return false, a.switchDisplay()
@@ -884,12 +880,6 @@ var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 // the live map from the events file) to a file, for checking the look
 // without a terminal.
 func snapshot(theme, mode, path, size, cell, screen string, at float64, calm bool) error {
-	if theme == "" {
-		theme = "day"
-		if strings.HasSuffix(path, ".png") && mode != "braille" { // a picture of pixel mode
-			theme = defaultTheme("pixel")
-		}
-	}
 	th := themes[theme]
 	sc, live := NewScene(), NewScene()
 	app := &App{sc: sc, demo: sc, live: live, screen: screen, theme: theme}

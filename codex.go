@@ -29,7 +29,7 @@ var codexEvents = []string{
 }
 
 var codexAgent = hookAgent{
-	name: "codex", product: "Codex", short: "Codex",
+	name: "codex", product: "Codex", short: "Codex", source: "codex", command: "codex",
 	events: codexEvents, entry: codexHookEntry,
 	userFile:    func(home string) string { return filepath.Join(codexHome(home), "hooks.json") },
 	projectFile: func(dir string) string { return filepath.Join(dir, ".codex", "hooks.json") },

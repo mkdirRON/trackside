@@ -17,18 +17,51 @@ const (
 	screenMap     = "map"
 )
 
-// menuItems are the choices on the menu; the first shows how many agents
-// are connected.
+// The menu's items.
+const (
+	itemLive    = "live"
+	itemConnect = "connect"
+	itemDemo    = "demo"
+	itemDisplay = "display"
+	itemQuit    = "quit"
+)
+
+// menuOrder is the menu's items in order. When no agent was set up as
+// Trackside started, connecting one comes first.
+func (a *App) menuOrder() []string {
+	if a.connectFirst {
+		return []string{itemConnect, itemLive, itemDemo, itemDisplay, itemQuit}
+	}
+	return []string{itemLive, itemConnect, itemDemo, itemDisplay, itemQuit}
+}
+
+// menuItems are the choices on the menu, as shown; the live map's says how
+// many agents are connected.
 func (a *App) menuItems() []string {
-	live := "Live map"
-	if a.live != nil {
-		if _, n := a.live.Agents(); n == 1 {
-			live = "Live map · 1 agent connected"
-		} else if n > 1 {
-			live = fmt.Sprintf("Live map · %d agents connected", n)
+	var out []string
+	for _, item := range a.menuOrder() {
+		switch item {
+		case itemLive:
+			live := "Live map"
+			if a.live != nil {
+				if _, n := a.live.Agents(); n == 1 {
+					live = "Live map · 1 agent connected"
+				} else if n > 1 {
+					live = fmt.Sprintf("Live map · %d agents connected", n)
+				}
+			}
+			out = append(out, live)
+		case itemConnect:
+			out = append(out, "Connect an agent")
+		case itemDemo:
+			out = append(out, "Watch the demo")
+		case itemDisplay:
+			out = append(out, a.displayItem())
+		case itemQuit:
+			out = append(out, "Quit")
 		}
 	}
-	return []string{live, "Connect an agent", "Watch the demo", a.displayItem(), "Quit"}
+	return out
 }
 
 // displayItem says how the map is drawn, and switches it when chosen:
@@ -158,10 +191,7 @@ func (ks *keyStream) flush(now time.Time) []string {
 // quit and whether the screen needs rebuilding (the map's dimming changes).
 func (a *App) menuKey(key string) (quit, relayout bool) {
 	if a.screen == screenConnect {
-		if key == "esc" || key == "enter" || key == "b" {
-			a.screen = screenMenu
-		}
-		return false, false
+		return a.connectKey(key)
 	}
 	n := len(a.menuItems())
 	switch key {
@@ -181,18 +211,18 @@ func (a *App) menuKey(key string) (quit, relayout bool) {
 }
 
 func (a *App) open() (quit, relayout bool) {
-	switch a.sel {
-	case 0:
+	switch a.menuOrder()[a.sel] {
+	case itemLive:
 		a.screen, a.sc = screenMap, a.live
 		return false, true
-	case 1:
-		a.screen = screenConnect
-	case 2:
+	case itemConnect:
+		a.openConnect()
+	case itemDemo:
 		a.screen, a.sc = screenMap, a.demo
 		return false, true
-	case 3:
+	case itemDisplay:
 		return false, a.switchDisplay()
-	case 4:
+	case itemQuit:
 		return true, false
 	}
 	return false, false
@@ -209,41 +239,7 @@ func (a *App) panel(th Theme) []label {
 
 	switch a.screen {
 	case screenConnect:
-		add("Connect an agent", text+bold+"Connect an agent")
-		add("", "")
-		for _, ag := range []struct {
-			hookAgent
-			source string
-		}{{claudeAgent, "claude-code"}, {codexAgent, "codex"}} {
-			status := ag.product + ": not set up yet"
-			n := a.live.ConnectedFrom(ag.source)
-			switch {
-			case n > 0:
-				status = fmt.Sprintf("%s: set up · %d connected", ag.product, n)
-			case ag.installed() && ag.name == "codex": // in the file, but maybe not trusted yet
-				status = "Codex: hooks added (trust them with /hooks)"
-			case ag.installed():
-				status = ag.product + ": set up"
-			}
-			add(status, fgSeq(a.sc.Lines[1].Color)+bold+status)
-		}
-		add("", "")
-		for _, s := range []string{
-			"1. In a terminal, in the Trackside folder, run",
-			"     ./trackside setup claude   (or codex)",
-			"   It shows the change to the agent's",
-			"   settings and asks before saving it.",
-			"2. Codex only: run /hooks in Codex and trust",
-			"   Trackside's hooks.",
-			"3. Start the agent in any folder. Each",
-			"   session gets its own line on the map.",
-		} {
-			add(s, text+s)
-		}
-		add("", "")
-		other := "Other CLI agents: trackside emit -help"
-		add(other, faint+other)
-		add("esc back · q quit", faint+"esc back · q quit")
+		rows = append(rows, a.connectRows(th, inner)...)
 	default:
 		// The logo is three short stretches of track in the agents' colours.
 		logo := ""

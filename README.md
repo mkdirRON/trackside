@@ -7,7 +7,7 @@ your terminal, and its train moves as the agent works.
 
 Trackside is early. It works with Claude Code and Codex, and anything else
 that can run a command can join through `trackside emit`. It has been tested
-on macOS in Ghostty.
+on macOS, in Ghostty (pixels) and Terminal (braille).
 
 ## Reading the map
 
@@ -23,7 +23,8 @@ Each line starts with a route bullet, a solid circle in its colour with a
 letter, like a subway map's, and the name of its agent (its folder's name)
 in the line's colour. The box
 under the map lists every line, and adds a word when something needs saying:
-*prompted*, *needs approval*, *disconnected* or *reconnected*.
+*connected* (new on the map), *prompted*, *needs approval*, *disconnected*
+or *reconnected*.
 
 ## What you need
 
@@ -76,7 +77,32 @@ map. To go straight to the demo instead:
 ./trackside -demo
 ```
 
-## Connect Claude Code
+## Connect an agent
+
+Choose **Connect an agent** on the menu. If no agent was set up when
+Trackside started, it's the first item. The screen lists Claude Code and
+Codex, and how each stands on your Mac.
+
+1. **Pick one and press `enter`.** The card says what connecting it changes:
+   which settings file gets Trackside's hooks, and what they record. `v`
+   shows the details. Nothing is saved yet.
+2. **Press `y` to save.** Only `y` saves. A backup of the settings file is
+   kept next to it, and every other setting and hook is left alone. Trackside
+   also copies itself to `~/.trackside/bin/trackside`, which is what the hooks
+   run.
+3. **Start the agent in any folder.** The card waits for its first signal,
+   so you know it works, then `enter` opens the live map with the new line
+   marked *connected*. Each session gets its own line. For Codex, first
+   trust the hooks in Codex (see below).
+
+On an agent that's already set up, `enter` refreshes Trackside's copy (do this
+after rebuilding Trackside) and waits for a signal to check everything works.
+`d` disconnects an agent, again only after `y`.
+
+The Connect screen sets up hooks for every project. The `setup` command below
+does the same from a terminal, and can also set up just one project.
+
+## Connect Claude Code from a terminal
 
 ```bash
 ./trackside setup claude
@@ -96,7 +122,7 @@ Then start Claude Code in any folder. Each session gets its own line.
 - **Take them out again:** add `-remove` (with the same `-project`, if you
   used one).
 
-## Connect Codex
+## Connect Codex from a terminal
 
 ```bash
 ./trackside setup codex
@@ -168,6 +194,10 @@ secrets out of labels. `trackside emit -help` lists everything.
 On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `5`.
 **Display** on the menu switches between pixels and braille too.
 
+On the Connect screen, `↑` `↓` choose an agent, `enter` connects it (or
+checks it, if it's set up already), `d` disconnects it, `y` saves, `v` shows
+the details of a change, and `esc` goes back.
+
 ## Options
 
 | Option | Does |
@@ -219,7 +249,9 @@ images, made once and then only moved, so a frame costs about a millisecond.
 | `events.go`, `emit.go` | The events file and the `emit` command |
 | `claude.go`, `codex.go` | The Claude Code and Codex hooks |
 | `setup.go` | Adding and removing hooks in an agent's settings |
+| `connect.go` | The Connect screen |
 | `render.go`, `raster.go` | Drawing the map, in pixels and in braille |
+| `textscreen.go`, `termsim.go` | Braille: sending only the cells that changed, and pictures of it |
 | `stripes.go` | Candy-cane stripes for agents waiting for approval |
 | `font.go`, `text.go` | The map's text, route bullets and status box |
 | `terminal.go` | The Kitty graphics protocol |
@@ -238,4 +270,6 @@ Run the tests with `go test ./...`.
   that's still open. That line shows as disconnected until your next prompt,
   when it comes back as *reconnected*.
 - The menu card still uses the terminal's font.
-- So far tested only in Ghostty on macOS.
+- After you connect an agent, a session of it that was already open may need
+  restarting before it shows up. This hasn't been checked yet.
+- So far tested only on macOS, in Ghostty and Terminal.

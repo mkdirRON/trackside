@@ -149,3 +149,21 @@ func TestDisplayItem(t *testing.T) {
 		t.Errorf("item 4 should say why: %q", b.menuItems()[3])
 	}
 }
+
+// With no agent set up at launch, connecting one comes first on the menu;
+// the keys and enter follow the order shown.
+func TestMenuOffersToConnectFirst(t *testing.T) {
+	isolateHome(t)
+	a := newTestApp()
+	a.connectFirst = true
+	if items := a.menuItems(); items[0] != "Connect an agent" || !strings.HasPrefix(items[1], "Live map") {
+		t.Fatalf("menu: %q", items)
+	}
+	if a.menuKey("enter"); a.screen != screenConnect {
+		t.Fatalf("enter on the first item opened %s", a.screen)
+	}
+	a.screen = screenMenu
+	if _, relayout := a.menuKey("2"); !relayout || a.screen != screenMap || a.sc != a.live {
+		t.Errorf("2 should open the live map: screen %s", a.screen)
+	}
+}

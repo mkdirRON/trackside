@@ -21,6 +21,8 @@ type hookAgent struct {
 	name        string // the word after "trackside hook" and "trackside setup"
 	product     string // "Claude Code"
 	short       string // "Claude"
+	source      string // what its events say they're from ("claude-code")
+	command     string // the command that starts it ("claude")
 	events      []string
 	entry       func(bin, event string) map[string]any
 	userFile    func(home string) string
@@ -53,7 +55,7 @@ var claudeEvents = []string{
 const hookMarker = "hook claude"
 
 var claudeAgent = hookAgent{
-	name: "claude", product: "Claude Code", short: "Claude",
+	name: "claude", product: "Claude Code", short: "Claude", source: "claude-code", command: "claude",
 	events: claudeEvents, entry: hookEntry,
 	userFile:    func(home string) string { return filepath.Join(home, ".claude", "settings.json") },
 	projectFile: func(dir string) string { return filepath.Join(dir, ".claude", "settings.local.json") },
@@ -94,20 +96,11 @@ func setupHooks(ag hookAgent, args []string, in io.Reader, out io.Writer) error 
 		return nil
 	}
 
-	old, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	c, err := planHooks(ag, path, *remove)
+	if err != nil {
 		return err
 	}
-	var updated []byte
-	var changed []string
-	if *remove {
-		updated, changed, err = removeHooksFor(ag, old)
-	} else {
-		updated, changed, err = addHooksFor(ag, old, bin)
-	}
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
+	changed := c.events
 	if len(changed) == 0 {
 		if *remove {
 			fmt.Fprintf(out, "No Trackside hooks in %s — nothing to remove.\n", path)
@@ -132,8 +125,8 @@ func setupHooks(ag hookAgent, args []string, in io.Reader, out io.Writer) error 
 		fmt.Fprintf(out, "  records: session id, folder name, tool name and a short label (file name or command's first word)\n")
 		fmt.Fprintf(out, "           — never your prompts, commands, file contents or %s's replies.\n", ag.short)
 	}
-	if len(old) > 0 {
-		fmt.Fprintf(out, "  backup:  %s\n", backupPath(path))
+	if len(c.old) > 0 {
+		fmt.Fprintf(out, "  backup:  %s\n", c.backup)
 	}
 	if note := ag.note(path); note != "" && !*remove {
 		fmt.Fprintf(out, "  note:    %s\n", note)
@@ -146,17 +139,7 @@ func setupHooks(ag hookAgent, args []string, in io.Reader, out io.Writer) error 
 			return nil
 		}
 	}
-	if !*remove {
-		if err := installSelf(bin); err != nil {
-			return err
-		}
-	}
-	if len(old) > 0 {
-		if err := os.WriteFile(backupPath(path), old, 0o600); err != nil {
-			return err
-		}
-	}
-	if err := writeAtomic(path, updated); err != nil {
+	if err := c.apply(); err != nil {
 		return err
 	}
 	if *remove {
@@ -165,6 +148,54 @@ func setupHooks(ag hookAgent, args []string, in io.Reader, out io.Writer) error 
 		fmt.Fprintln(out, "Done. "+ag.after)
 	}
 	return nil
+}
+
+// hookChange is a planned change to an agent's settings file: Trackside's
+// hooks put in, or taken out.
+type hookChange struct {
+	ag      hookAgent
+	path    string
+	remove  bool
+	old     []byte   // the file as it is (nil: there isn't one yet)
+	updated []byte   // the file as it will be
+	events  []string // the events whose hooks change; none means nothing to do
+	backup  string   // where the file as it is will be kept
+}
+
+// planHooks works out the change to an agent's settings file at path,
+// without changing anything. A file Trackside can't read safely (not valid
+// JSON, say) is an error, and is left alone.
+func planHooks(ag hookAgent, path string, remove bool) (hookChange, error) {
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return hookChange{}, err
+	}
+	c := hookChange{ag: ag, path: path, remove: remove, old: old, backup: backupPath(path)}
+	if remove {
+		c.updated, c.events, err = removeHooksFor(ag, old)
+	} else {
+		c.updated, c.events, err = addHooksFor(ag, old, installedBinary())
+	}
+	if err != nil {
+		return hookChange{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// apply saves the change: when adding, first Trackside's own copy for the
+// hooks to run; then a backup of the file as it was; then the file.
+func (c hookChange) apply() error {
+	if !c.remove {
+		if err := installSelf(installedBinary()); err != nil {
+			return err
+		}
+	}
+	if len(c.old) > 0 {
+		if err := os.WriteFile(c.backup, c.old, 0o600); err != nil {
+			return err
+		}
+	}
+	return writeAtomic(c.path, c.updated)
 }
 
 func backupPath(path string) string {

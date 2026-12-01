@@ -35,6 +35,7 @@ type Agent struct {
 	State    string
 	Since    time.Time // when State last changed
 	Back     time.Time // when it last reconnected
+	Greeted  time.Time // when it came on the map, or the Connect screen last pointed it out: the box says "connected" for a few seconds
 	Pending  int       // steps not yet travelled
 	LastStep string
 	Prompted time.Time // when it was last given work
@@ -209,7 +210,7 @@ func (sc *Scene) connect(e Event, now time.Time) *Train {
 	if name == "" {
 		name = "agent"
 	}
-	t.Agent = &Agent{Key: key, PID: e.PID, Name: name, Source: e.Source, State: stateResting, Since: now}
+	t.Agent = &Agent{Key: key, PID: e.PID, Name: name, Source: e.Source, State: stateResting, Since: now, Greeted: now}
 	t.S, t.at, t.moving, t.Dir, t.Fill = t.Stops[0], 0, false, 1, 0
 	t.Burst = burstTime
 	sc.lastLine[key] = sc.lineIndex(t)

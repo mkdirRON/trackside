@@ -128,6 +128,8 @@ type App struct {
 	retryPixels  time.Time    // ...at this time
 	screen       string       // screenMenu, screenConnect or screenMap
 	sel          int          // highlighted menu item
+	conn         connectState // the Connect screen
+	connectFirst bool         // no agent was set up at launch: the menu offers to connect one first
 
 	// Pixel mode only. Images are made when first needed and forgotten
 	// whenever layout clears the screen.
@@ -205,6 +207,12 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, none: !inlineOK && !fileOK, placed: map[int]int{}}}
 	app.in = in
 	app.sc = app.backdrop()
+	app.connectFirst = true
+	for _, ag := range connectAgents {
+		if ag.installed() {
+			app.connectFirst = false
+		}
+	}
 	// Always open on the menu (over the live map, dimmed, if agents are on
 	// it). -demo goes straight to the demo.
 	if demoFirst {
@@ -291,6 +299,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 			if now.After(nextPoll) { // new events from the agents
 				for _, e := range app.tail.Poll() {
 					app.live.Apply(e)
+					app.heard(e)
 				}
 				nextPoll = now.Add(100 * time.Millisecond)
 			}
@@ -784,6 +793,8 @@ func (a *App) boxEntries(th Theme) []boxEntry {
 			e.note = "disconnected"
 		case time.Since(ag.Back) < 5*time.Second:
 			e.note, e.noteCol = "reconnected", ln.Color
+		case time.Since(ag.Greeted) < 5*time.Second && ag.Source != "demo": // new on the map: say so, so it's easy to spot
+			e.note, e.noteCol = "connected", ln.Color
 		case ag.State == stateWorking && time.Since(ag.Prompted) < 5*time.Second:
 			e.note, e.noteCol = "prompted", ln.Color
 		}

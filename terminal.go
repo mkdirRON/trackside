@@ -138,6 +138,8 @@ type kitty struct {
 	none    bool // the terminal can't show images: send it no image commands (some print them as text)
 	pending []tempFile
 	placed  map[int]int // slot -> image id currently shown there
+	zb      bytes.Buffer
+	zw      *zlib.Writer // reused: each new one costs about a megabyte
 }
 
 // upload sends image data under an id without showing it.
@@ -165,11 +167,15 @@ func (k *kitty) uploadSmall(w *bufio.Writer, id, format, iw, ih int, data []byte
 }
 
 func (k *kitty) uploadInline(w *bufio.Writer, id, format, iw, ih int, data []byte) error {
-	var zb bytes.Buffer
-	zw, _ := zlib.NewWriterLevel(&zb, zlib.BestSpeed)
-	zw.Write(data)
-	zw.Close()
-	enc := base64.StdEncoding.EncodeToString(zb.Bytes())
+	k.zb.Reset()
+	if k.zw == nil {
+		k.zw, _ = zlib.NewWriterLevel(&k.zb, zlib.BestSpeed)
+	} else {
+		k.zw.Reset(&k.zb)
+	}
+	k.zw.Write(data)
+	k.zw.Close()
+	enc := base64.StdEncoding.EncodeToString(k.zb.Bytes())
 	for i := 0; i < len(enc); i += 4096 {
 		end := min(i+4096, len(enc))
 		more := 1

@@ -149,8 +149,8 @@ func (a *App) startLit(i int) {
 		a.litPending = map[int]bool{}
 	}
 	a.litPending[i] = true
-	gen, r, sc, col := a.litGen, a.r, a.sc, a.sc.Lines[i].Color
-	go func() { a.litReady <- makeLitImages(r, sc, i, col, gen) }()
+	gen, r, sc, col, dim := a.litGen, a.r, a.sc, a.sc.Lines[i].Color, a.r.Dim // dim by value: layout may change r.Dim meanwhile
+	go func() { a.litReady <- makeLitImages(r, sc, i, col, dim, gen) }()
 }
 
 // gotLit uploads a lit line made in the background, unless the screen has
@@ -177,7 +177,7 @@ func (a *App) gotLit(w *bufio.Writer, li litImages) error {
 // makeLitImages draws line i lit, cuts it into tiles (skipping empty ones)
 // and makes each tile's picture at every light level. It only reads r and
 // the scene's fixed geometry, so it can run beside the frame loop.
-func makeLitImages(r *Renderer, sc *Scene, i int, col RGB, gen int) litImages {
+func makeLitImages(r *Renderer, sc *Scene, i int, col RGB, dim float32, gen int) litImages {
 	l := r.drawLit(sc, i, col)
 	c := l.c
 	var tiles []box
@@ -204,7 +204,7 @@ func makeLitImages(r *Renderer, sc *Scene, i int, col RGB, gen int) litImages {
 		var level [][]byte
 		for _, b := range tiles {
 			t := c.crop(b, alpha)
-			t.Tint(r.Th.Paper, r.Dim)
+			t.Tint(r.Th.Paper, dim)
 			buf := make([]byte, t.W*t.H*4)
 			t.RGBA8(buf)
 			level = append(level, buf)

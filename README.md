@@ -247,7 +247,7 @@ process is still alive.
 
 The map is drawn once, at your window's real pixel size, and sent to the
 terminal as a single image. Trains, rings, stripes and labels are small
-images, made once and then only moved, so a frame costs about a millisecond.
+images, each made the first time it's needed and then only moved, so a frame costs about a millisecond.
 
 | File | What's in it |
 | --- | --- |

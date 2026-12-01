@@ -71,7 +71,7 @@ func TestConnectSavesOnlyOnY(t *testing.T) {
 		t.Fatalf("after y: step %s (%s)", a.conn.step, a.conn.err)
 	}
 	b, _ := os.ReadFile(path)
-	if !isOurs(b) || !strings.Contains(string(b), `"model"`) {
+	if !isOursFor(claudeAgent, b) || !strings.Contains(string(b), `"model"`) {
 		t.Errorf("the hooks should be added and the rest kept: %s", b)
 	}
 	if bs := backups(t, path); len(bs) != 1 {
@@ -96,7 +96,7 @@ func TestConnectRereadsTheFileOnSaving(t *testing.T) {
 	writeFile(t, path, `{"model": "opus", "theme": "dark"}`) // meanwhile
 	a.connectKey("y")
 	b, _ := os.ReadFile(path)
-	if !isOurs(b) || !strings.Contains(string(b), `"theme"`) {
+	if !isOursFor(claudeAgent, b) || !strings.Contains(string(b), `"theme"`) {
 		t.Errorf("the newer setting was lost: %s", b)
 	}
 	bs := backups(t, path)
@@ -169,7 +169,7 @@ func TestConnectDisconnects(t *testing.T) {
 	}
 	a.connectKey("y")
 	b, _ := os.ReadFile(path)
-	if a.conn.step != stepRemoved || isOurs(b) || !strings.Contains(string(b), `"model"`) {
+	if a.conn.step != stepRemoved || isOursFor(claudeAgent, b) || !strings.Contains(string(b), `"model"`) {
 		t.Errorf("step %s, file %s", a.conn.step, b)
 	}
 	if a.conn.status[0].setUp {
@@ -344,7 +344,7 @@ func TestConnectDisconnectsAll(t *testing.T) {
 		t.Fatalf("step %s, all %v, %d plans", a.conn.step, a.conn.all, len(a.conn.plans))
 	}
 	cardFits(t, a, "confirm all")
-	if b, _ := os.ReadFile(claude); !isOurs(b) {
+	if b, _ := os.ReadFile(claude); !isOursFor(claudeAgent, b) {
 		t.Fatal("nothing should change before y")
 	}
 	a.connectKey("y")
@@ -388,7 +388,7 @@ func TestConnectDisconnectAllStopsAtABrokenFile(t *testing.T) {
 		t.Fatalf("step %s, error %q", a.conn.step, a.conn.err)
 	}
 	cardFits(t, a, "failed")
-	if b, _ := os.ReadFile(claudeSettings(home)); isOurs(b) {
+	if b, _ := os.ReadFile(claudeSettings(home)); isOursFor(claudeAgent, b) {
 		t.Error("Claude Code should be disconnected")
 	}
 	if b, _ := os.ReadFile(codex); string(b) != broken {

@@ -25,6 +25,7 @@ var termDefault = RGB{-1, -1, -1}
 // textScreen is what a text-mode screen shows.
 type textScreen struct {
 	shown *termGrid // nil: unknown (the screen was just cleared), so the next frame is sent whole
+	spare *termGrid // the one before, reused for the next frame rather than making another
 }
 
 // reset says the screen was cleared: the next frame is sent whole.
@@ -33,7 +34,13 @@ func (s *textScreen) reset() { s.shown = nil }
 // send writes a frame (terminal output for a cols x rows screen) to w, as
 // the cells that differ from what's on screen.
 func (s *textScreen) send(w *bufio.Writer, frame []byte, cols, rows int) {
-	next := newTermGrid(cols, rows, termDefault, termDefault)
+	next := s.spare
+	if next == nil || next.cols != cols || next.rows != rows {
+		next = newTermGrid(cols, rows, termDefault, termDefault)
+	} else {
+		*next = termGrid{cols: cols, rows: rows, cells: next.cells, fg: termDefault, bg: termDefault, defFG: termDefault, defBG: termDefault}
+		next.erase(0, len(next.cells))
+	}
 	next.Write(frame)
 	prev := s.shown
 	if prev != nil && (prev.cols != cols || prev.rows != rows) {
@@ -58,7 +65,7 @@ func (s *textScreen) send(w *bufio.Writer, frame []byte, cols, rows int) {
 		atRow, atCol = row, col+1
 	}
 	w.WriteString("\x1b[0m")
-	s.shown = next
+	s.shown, s.spare = next, prev
 }
 
 // sgr is the escape sequence that sets a cell's look.

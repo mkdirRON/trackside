@@ -65,11 +65,6 @@ var claudeAgent = hookAgent{
 
 func installedBinary() string { return filepath.Join(dataDir(), "bin", "trackside") }
 
-// setupClaude sets up Claude Code's hooks (see setupHooks).
-func setupClaude(args []string, in io.Reader, out io.Writer) error {
-	return setupHooks(claudeAgent, args, in, out)
-}
-
 // setupHooks adds (or with --remove, takes out) Trackside's hooks in an
 // agent's settings file. It shows the change and asks before saving, keeps a
 // backup, leaves every other setting and hook as it was, and running it twice
@@ -381,9 +376,6 @@ func set(obj []kv, key string, val json.RawMessage) []kv {
 	return append(obj, kv{key, val})
 }
 
-// isOurs reports whether a hook command runs Trackside's Claude Code adapter.
-func isOurs(cmd []byte) bool { return isOursFor(claudeAgent, cmd) }
-
 // isOursFor reports whether a hook command runs Trackside's adapter for this
 // agent — both the trackside binary and "hook <agent>", so another tool's
 // hook can't match.
@@ -416,11 +408,6 @@ func withoutOurs(ag hookAgent, group json.RawMessage) (json.RawMessage, bool, bo
 	g["hooks"] = keep
 	b, _ := json.Marshal(g)
 	return b, true, true
-}
-
-// addHooks adds Trackside's Claude Code hooks (see addHooksFor).
-func addHooks(data []byte, bin string) ([]byte, []string, error) {
-	return addHooksFor(claudeAgent, data, bin)
 }
 
 // addHooksFor returns the settings with Trackside's hook added to each event
@@ -463,9 +450,6 @@ func addHooksFor(ag hookAgent, data []byte, bin string) ([]byte, []string, error
 	root = set(root, "hooks", encodeObject(hooks))
 	return encodeObject(root), changed, nil
 }
-
-// removeHooks takes out Trackside's Claude Code hooks (see removeHooksFor).
-func removeHooks(data []byte) ([]byte, []string, error) { return removeHooksFor(claudeAgent, data) }
 
 // removeHooksFor takes out every hook entry that runs Trackside's adapter for
 // this agent, dropping events and the hooks setting itself only if Trackside
@@ -517,10 +501,6 @@ func removeHooksFor(ag hookAgent, data []byte) ([]byte, []string, error) {
 	}
 	return encodeObject(root), changed, nil
 }
-
-// hooksInstalled reports whether the user's Claude Code settings already
-// run Trackside (for the Connect screen).
-func hooksInstalled() bool { return claudeAgent.installed() }
 
 // installed reports whether the agent's user-wide settings file names
 // Trackside's hooks. (For Codex that doesn't mean they're trusted yet.)

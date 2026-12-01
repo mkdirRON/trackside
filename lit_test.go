@@ -46,7 +46,7 @@ func TestLitLinesInBackground(t *testing.T) {
 	}
 	// A layout in the meantime makes anything still on its way stale.
 	a.litGen++
-	if err := a.gotLit(w, makeLitImages(r, sc, 7, sc.Lines[7].Color, a.litGen-1)); err != nil || a.litSets[7] != nil {
+	if err := a.gotLit(w, makeLitImages(r, sc, 7, sc.Lines[7].Color, 0, a.litGen-1)); err != nil || a.litSets[7] != nil {
 		t.Error("a lit line from before a layout should be dropped")
 	}
 }

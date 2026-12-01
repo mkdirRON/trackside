@@ -19,7 +19,6 @@ type Theme struct {
 	Train                          RGB     // the trains' colour; unset means each line's own, darkened
 	Glow                           float32 // bloom around the agent lines
 	BaseAlpha                      float32 // how strongly shoreline, roads and park outlines show
-	BaseGlow                       float32 // bloom around the base map (streets, shoreline, roads)
 	Tube                           bool    // a light core down each line, like a neon tube
 }
 
@@ -37,14 +36,14 @@ var themes = map[string]Theme{
 		Faint: hex(0x4a5560),
 		Lines: [8]RGB{hex(0x9b1c31), hex(0x0e7c86), hex(0x41208c), hex(0x1f5fa8),
 			hex(0xc4570f), hex(0x148a4c), hex(0x9a2a8f), hex(0x57536a)}, Alarm: hex(0xce2c55), Stripe: hex(0xffffff), Train: hex(0x111318),
-		Glow: 0.1, BaseAlpha: 1, BaseGlow: 0.03},
+		Glow: 0.1, BaseAlpha: 1},
 	"cyber": {Paper: hex(0x121a2c), Water: hex(0x0f1727), Park: hex(0x0f1626),
 		StreetEdge: hex(0x2f4a66), StreetMid: hex(0x53878b), StreetAlpha: 0.2, Road: hex(0x4a7a80),
 		Coast: hex(0x3f5554), Ink: hex(0xe2dfe0), StationFill: hex(0x121a2c), Label: hex(0xf2f0f1),
 		Faint: hex(0xc4c1c4),
 		Lines: [8]RGB{hex(0xa0e6d8), hex(0xe2dfe0), hex(0x9c86d8), hex(0xe8b4c8),
 			hex(0xe6c27a), hex(0x8cb8e8), hex(0xa8c98a), hex(0xe8a47a)}, Alarm: hex(0xce2c55), Stripe: hex(0x2c3650),
-		Glow: 0.12, BaseAlpha: 0.3, BaseGlow: 0.02},
+		Glow: 0.12, BaseAlpha: 0.3},
 }
 
 var themeOrder = []string{"day", "cyber"}
@@ -126,11 +125,13 @@ type Renderer struct {
 	V           View
 	St          Style
 	Th          Theme
-	Map, Ink    *Canvas
+	Map, Ink    *Canvas // dropped (nil) once flat is made: pixel mode needs nothing else from them
+	flat        []byte  // pixel mode: the map with its lines, as RGB bytes before dimming
 	frame       *Canvas
 	Span        map[*Line][2]float64  // the stretch of each line that's drawn
 	Dim         float32               // 0..1: fade everything toward the background (menu screens)
 	Styles      []string              // the line styles this map was drawn with
+	sc          *Scene                // the scene it was drawn for: Span and the caches are keyed by its lines
 	stripeCache map[*Line]*stripeGeom // striped lines, worked out when first needed
 	litCache    map[*Line]*litLine    // lit lines, for braille and snapshots
 }
@@ -200,7 +201,7 @@ func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Rend
 		st.Line = math.Max(st.Line, 1.3/v.K)
 		st.TickW = math.Max(st.TickW, 1.1/v.K)
 	}
-	r := &Renderer{W: w, H: h, V: v, St: st, Th: th, Map: NewCanvas(w, h), Ink: NewCanvas(w, h), Styles: styles}
+	r := &Renderer{W: w, H: h, V: v, St: st, Th: th, Map: NewCanvas(w, h), Ink: NewCanvas(w, h), Styles: styles, sc: sc}
 	r.spans(sc)
 	k := r.V.K
 	style := func(i int) string {
@@ -220,25 +221,19 @@ func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Rend
 	}
 	r.Map.Fill(th.Paper)
 	tmp := NewCanvas(w, h)
-	glow := NewCanvas(w, h)
 
 	// Parks: dark voids with a faint rim and a few winding paths.
 	stroke(r.Map, sc.Parks, 2, th.StreetMid.Mix(th.Paper, 0.6), th.BaseAlpha)
 	stroke(r.Map, sc.Parks, 0, th.Park, 1)
 	stroke(r.Map, sc.ParkPaths, 0, th.StreetMid.Mix(th.Park, 0.6), th.BaseAlpha)
 
-	// Streets: the texture. A dim grid that stops at water and parks, with a
-	// faint bloom of its own.
+	// Streets: the texture. A dim grid that stops at water and parks.
 	if st.Streets {
 		stroke(tmp, sc.Water, 4, white, 1)
 		stroke(tmp, sc.Parks, 4, white, 1)
 		blocked := tmp.Alpha()
 		tmp.Clear()
 		r.streets(tmp, sc, blocked, th)
-		glow.CopyFrom(tmp)
-		glow.Blur(max(1, int(k*2)), 2)
-		glow.Fade(th.BaseGlow)
-		r.Map.Over(glow)
 		tmp.Fade(th.StreetAlpha)
 		r.Map.Over(tmp)
 	}
@@ -265,16 +260,8 @@ func NewRenderer(sc *Scene, w, h int, st Style, th Theme, styles []string) *Rend
 		}
 	}
 
-	// Bloom: a whisper for the shoreline and boulevards. An agent line's own
-	// glow is drawn with the line while its agent works (see lit.go).
-	if st.GlowW > 0 && th.Glow > 0 {
-		glow.CopyFrom(tmp)
-		stroke(glow, sc.Roads, 2.5, th.Road, th.BaseAlpha)
-		glow.Fade(th.BaseGlow / th.Glow) // the final fade below brings this to BaseGlow
-		glow.Blur(max(1, int(k*st.GlowBlur)), 3)
-		glow.Fade(th.Glow)
-		r.Map.Over(glow)
-	}
+	// (The base map had a bloom too, but it changed no colour by more than
+	// 1/255 and was most of the time a map took to draw.)
 	r.Map.Over(tmp)
 	stroke(r.Map, sc.Roads, 0, th.Road, 0.6*th.BaseAlpha) // boulevards cross the river as bridges
 
@@ -354,11 +341,11 @@ func (r *Renderer) streets(c *Canvas, sc *Scene, blocked []float32, th Theme) {
 			}
 			u := wx*f.cos + wy*f.sin  // along the avenues
 			v := -wx*f.sin + wy*f.cos // across them
-			a := math.Max(math.Max(near(v, f.ave*4, hw*1.7), 0.75*near(v, f.ave, hw)), 0.42*near(u, f.street, hw))
-			a *= density(wx, wy) * float64(1-blocked[i])
-			if a <= 0 {
+			a := max(near(v, f.ave*4, hw*1.7), 0.75*near(v, f.ave, hw), 0.42*near(u, f.street, hw))
+			if a <= 0 { // most pixels: no street, so skip the costly part
 				continue
 			}
+			a *= density(wx, wy) * float64(1-blocked[i])
 			g := clamp(1-math.Hypot(wx-520, wy-320)/620, 0, 1)
 			col, fa := th.StreetEdge.Mix(th.StreetMid, float32(g)), float32(a)
 			j := i * 4
@@ -367,13 +354,25 @@ func (r *Renderer) streets(c *Canvas, sc *Scene, blocked []float32, th Theme) {
 	}
 }
 
-// FlatRGB8 writes the static picture (map with lines on top) as RGB bytes.
+// FlatRGB8 writes the static picture (map with lines on top) as RGB bytes,
+// dimmed. The first call keeps the picture as bytes and drops the float
+// canvases, which are six times the size: pixel mode needs nothing else
+// from them. (Braille and snapshots never call it.)
 func (r *Renderer) FlatRGB8(dst []byte) {
-	m, o, p, d := r.Map.Pix, r.Ink.Pix, r.Th.Paper, r.Dim
-	for i, j := 0, 0; i < len(m); i, j = i+4, j+3 {
-		ia := 1 - o[i+3]
-		cr, cg, cb := m[i]*ia+o[i], m[i+1]*ia+o[i+1], m[i+2]*ia+o[i+2]
-		dst[j], dst[j+1], dst[j+2] = to8(cr+(p.R-cr)*d), to8(cg+(p.G-cg)*d), to8(cb+(p.B-cb)*d)
+	if r.flat == nil {
+		r.flat = make([]byte, r.W*r.H*3)
+		m, o := r.Map.Pix, r.Ink.Pix
+		for i, j := 0, 0; i < len(m); i, j = i+4, j+3 {
+			ia := 1 - o[i+3]
+			r.flat[j], r.flat[j+1], r.flat[j+2] = to8(m[i]*ia+o[i]), to8(m[i+1]*ia+o[i+1]), to8(m[i+2]*ia+o[i+2])
+		}
+		r.Map, r.Ink = nil, nil
+	}
+	p, d := r.Th.Paper, r.Dim
+	paper := [3]float32{p.R * 255, p.G * 255, p.B * 255}
+	for j, v := range r.flat {
+		f := float32(v)
+		dst[j] = byte(f + (paper[j%3]-f)*d + 0.5)
 	}
 }
 

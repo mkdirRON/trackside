@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -128,5 +129,88 @@ func TestBrailleSendsNoImageCommands(t *testing.T) {
 	w.Flush()
 	if strings.Contains(out.String(), "\x1b_") {
 		t.Error("an image command was sent")
+	}
+}
+
+// In pixel mode, every image placed on screen was sent to the terminal since
+// it last deleted them all. Train and ripple pictures are made only when
+// first needed, and a relayout may reuse the map, so this guards against a
+// train placed without its picture: through frames, a menu relayout (only
+// the dimming changes, the map is reused), a theme switch, and a switch to
+// another scene in the same state (which must not reuse the map).
+func TestPixelModePlacesOnlyImagesItSent(t *testing.T) {
+	isolateHome(t)
+	live, demo := demoAt(5), demoAt(5)
+	a := &App{sc: demo, live: live, demo: demo, script: NewDemo(), screen: screenMap, mode: "pixel", theme: "cyber", canPixel: true,
+		k: &kitty{inline: true, placed: map[int]int{}}, rebuilt: make(chan *Renderer, 1), litReady: make(chan litImages, 64),
+		cellW: 8, cellH: 17, textSig: map[int]string{}}
+	var out bytes.Buffer
+	w := bufio.NewWriter(&out)
+	layout := func() {
+		t.Helper()
+		if err := a.layout(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frames := func(n int) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			for _, e := range a.script.Tick(0.1) {
+				demo.Apply(e)
+			}
+			demo.Update(0.1)
+			if err := a.draw(w); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case li := <-a.litReady:
+				a.gotLit(w, li)
+			default:
+			}
+		}
+	}
+	layout()
+	frames(60)
+	before := a.r
+	a.screen = screenMenu
+	layout()
+	if a.r != before {
+		t.Error("a relayout that only changes the dimming should reuse the map")
+	}
+	frames(20)
+	a.theme = "day"
+	layout()
+	frames(20)
+	a.screen, a.sc = screenMap, live // the same state, but another scene's lines
+	layout()
+	if a.r.sc != live {
+		t.Error("the map of one scene was reused for another")
+	}
+	frames(20)
+	w.Flush()
+
+	cmd := regexp.MustCompile(`\x1b_G([^;\x1b]*)`)
+	sent, placed := map[string]bool{}, 0
+	for _, m := range cmd.FindAllStringSubmatch(out.String(), -1) {
+		kv := map[string]string{}
+		for _, p := range strings.Split(m[1], ",") {
+			if k, v, ok := strings.Cut(p, "="); ok {
+				kv[k] = v
+			}
+		}
+		switch {
+		case kv["a"] == "d" && kv["d"] == "A":
+			sent = map[string]bool{}
+		case kv["a"] == "t":
+			sent[kv["i"]] = true
+		case kv["a"] == "p":
+			placed++
+			if !sent[kv["i"]] {
+				t.Fatalf("image %s was placed but never sent", kv["i"])
+			}
+		}
+	}
+	if placed < 100 {
+		t.Errorf("only %d placements: the test didn't exercise much", placed)
 	}
 }

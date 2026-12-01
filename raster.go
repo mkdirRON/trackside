@@ -21,7 +21,7 @@ func (a Pt) Sub(b Pt) Pt              { return Pt{a.X - b.X, a.Y - b.Y} }
 func (a Pt) Mul(k float64) Pt         { return Pt{a.X * k, a.Y * k} }
 func (a Pt) Dot(b Pt) float64         { return a.X*b.X + a.Y*b.Y }
 func (a Pt) Len() float64             { return math.Hypot(a.X, a.Y) }
-func clamp(v, lo, hi float64) float64 { return math.Max(lo, math.Min(hi, v)) }
+func clamp(v, lo, hi float64) float64 { return max(lo, min(hi, v)) } // built-ins: math.Max/Min are slow in hot loops
 
 func to8(v float32) byte {
 	if v <= 0 {
@@ -39,11 +39,11 @@ func to8(v float32) byte {
 type Canvas struct {
 	W, H int
 	Pix  []float32
-	cov  []float32 // scratch coverage buffer used by Stroke
+	cov  []float32 // scratch coverage buffer used by Stroke, made on its first use
 }
 
 func NewCanvas(w, h int) *Canvas {
-	return &Canvas{W: w, H: h, Pix: make([]float32, w*h*4), cov: make([]float32, w*h)}
+	return &Canvas{W: w, H: h, Pix: make([]float32, w*h*4)}
 }
 
 func (c *Canvas) Fill(col RGB) {
@@ -205,6 +205,9 @@ func (c *Canvas) Stroke(pts []Pt, width float64, col RGB, alpha float32, dash Da
 	all := c.clip(minX-hw-1, minY-hw-1, maxX+hw+1, maxY+hw+1)
 	if all.x1 < all.x0 || all.y1 < all.y0 {
 		return
+	}
+	if c.cov == nil {
+		c.cov = make([]float32, c.W*c.H)
 	}
 	run := 0.0
 	for i := 0; i+1 < len(pts); i++ {

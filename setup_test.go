@@ -17,7 +17,7 @@ const existingSettings = `{
 }`
 
 func TestSetupKeepsEverythingElse(t *testing.T) {
-	out, changed, err := addHooks([]byte(existingSettings), "/home/me/.trackside/bin/trackside")
+	out, changed, err := addHooksFor(claudeAgent, []byte(existingSettings), "/home/me/.trackside/bin/trackside")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,13 +51,13 @@ func TestSetupKeepsEverythingElse(t *testing.T) {
 	}
 
 	// Running setup again changes nothing.
-	again, changed, _ := addHooks(out, "/home/me/.trackside/bin/trackside")
+	again, changed, _ := addHooksFor(claudeAgent, out, "/home/me/.trackside/bin/trackside")
 	if len(changed) != 0 || string(again) != s {
 		t.Fatalf("second setup changed %v", changed)
 	}
 
 	// Removing takes out only Trackside's hooks.
-	back, removed, err := removeHooks(out)
+	back, removed, err := removeHooksFor(claudeAgent, out)
 	if err != nil || len(removed) != len(claudeEvents) {
 		t.Fatalf("removed %v, %v", removed, err)
 	}
@@ -73,7 +73,7 @@ func TestRemoveOnlyOurHandlers(t *testing.T) {
 	  {"hooks": [{"type": "command", "command": "notify-me"}, {"type": "command", "command": "'/x/.trackside/bin/trackside' hook claude"}]},
 	  {"hooks": [{"type": "command", "command": "othertool hook claude"}]}
 	]}}`
-	out, changed, err := removeHooks([]byte(in))
+	out, changed, err := removeHooksFor(claudeAgent, []byte(in))
 	if err != nil || len(changed) != 1 {
 		t.Fatalf("changed %v, err %v", changed, err)
 	}
@@ -85,7 +85,7 @@ func TestRemoveOnlyOurHandlers(t *testing.T) {
 
 func TestSetupOnEmptyAndMissingSettings(t *testing.T) {
 	for _, in := range []string{"", "{}", "  \n"} {
-		out, changed, err := addHooks([]byte(in), "/bin/trackside")
+		out, changed, err := addHooksFor(claudeAgent, []byte(in), "/bin/trackside")
 		if err != nil || len(changed) != len(claudeEvents) {
 			t.Fatalf("%q: %v %v", in, changed, err)
 		}
@@ -93,12 +93,12 @@ func TestSetupOnEmptyAndMissingSettings(t *testing.T) {
 		if err := json.Unmarshal(out, &parsed); err != nil {
 			t.Fatalf("%q: invalid JSON %v", in, err)
 		}
-		back, _, _ := removeHooks(out)
+		back, _, _ := removeHooksFor(claudeAgent, out)
 		if strings.Contains(string(back), "hooks") {
 			t.Fatalf("%q: removing should drop the empty hooks setting:\n%s", in, back)
 		}
 	}
-	if _, _, err := addHooks([]byte("[1,2]"), "/bin/trackside"); err == nil {
+	if _, _, err := addHooksFor(claudeAgent, []byte("[1,2]"), "/bin/trackside"); err == nil {
 		t.Fatal("a settings file that isn't an object should be refused, not overwritten")
 	}
 }

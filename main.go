@@ -117,13 +117,15 @@ type App struct {
 	frameMS      float64
 	paused       bool
 	prevLabels   []label
-	note         string
 	in           <-chan []byte // what the terminal sends: keys, and answers to questions
 	keys         keyStream
 	mapID        int          // the map's image id: 1 or 2, alternating so a new map never blinks
 	textAlt      map[int]bool // per text slot: whether its picture is under its second id
+	sent         map[int]bool // train, ripple and marker images the terminal has: each is made when first needed
 	lastBraille  time.Time    // when braille was last drawn (it's drawn less often)
 	text         textScreen   // braille: what the screen shows, so a frame sends only what changed
+	frame        bytes.Buffer // braille: the frame being made, reused from frame to frame
+	frameW       *bufio.Writer
 	autoBraille  bool         // braille only because the pixel size couldn't be read: try pixels again
 	retryPixels  time.Time    // ...at this time
 	screen       string       // screenMenu, screenConnect or screenMap
@@ -227,10 +229,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	case app.canPixel:
 		app.mode = "pixel"
 	default:
-		app.mode = "braille"
-		if mode == "pixel" {
-			app.note = " · this terminal can't show images, using braille"
-		}
+		app.mode = "braille" // the Display item on the menu says why
 	}
 
 	defer func() {
@@ -499,6 +498,7 @@ func (a *App) layout(w *bufio.Writer) error {
 	debugf("layout: screen %s, theme %s, mode %s (pixels possible: %v)", a.screen, a.theme, a.mode, a.canPixel)
 	a.k.deleteAll(w)
 	a.textSig, a.stripeSets, a.litSets, a.litPending = map[int]string{}, nil, nil, nil // their images are gone
+	a.sent = map[int]bool{}
 	a.litGen++
 	// Clear with the default background: a cell with its own background
 	// colour would cover the map image.
@@ -517,47 +517,41 @@ func (a *App) layout(w *bufio.Writer) error {
 	}
 
 	// Pixel mode: draw the map once at the screen's own resolution, so
-	// nothing gets stretched, and upload it with every train image.
+	// nothing gets stretched. When only the dimming changed (menu to map and
+	// back), the map drawn last time is sent again instead.
 	W, H := int(a.cellW*float64(a.cols)), int(a.cellH*float64(a.mapRows))
-	a.r = NewRenderer(a.sc, W, H, pixelStyle, th, a.sc.LineStyles())
+	if r := a.r; r == nil || r.flat == nil || r.sc != a.sc || r.W != W || r.H != H || r.Th != th || r.St != pixelStyle || !slices.Equal(r.Styles, a.sc.LineStyles()) {
+		a.r = NewRenderer(a.sc, W, H, pixelStyle, th, a.sc.LineStyles())
+	}
 	a.r.Dim = dimFor(a.screen) // set before the map and train images are made
 	a.mapID = 1
 	if err := a.uploadMap(w, a.r, a.mapID); err != nil {
 		return err
 	}
 	a.k.place(w, 0, a.mapID, 0, 0, a.cellW, a.cellH, zMap)
-
-	sprite := func(id int, c *Canvas) error {
-		buf := make([]byte, c.W*c.H*4)
-		c.RGBA8(buf)
-		return a.k.upload(w, id, 32, c.W, c.H, buf)
-	}
 	for i, ln := range a.sc.Lines {
 		if a.ty != nil {
 			break // markers are drawn with their text, when they're needed
 		}
-		if err := sprite(markerID+i, a.r.MarkerSprite(ln.Color, a.markerSize())); err != nil {
+		if err := a.send(w, markerID+i, func() *Canvas { return a.r.MarkerSprite(ln.Color, a.markerSize()) }); err != nil {
 			return err
 		}
 	}
-	for ti, t := range a.sc.Trains {
-		for lv := 0; lv < fillLevels; lv++ {
-			for s := 0; s < angleSteps; s++ {
-				if err := sprite(bodyID(ti, s, lv), a.r.BodySprite(t.Line.Color, s, lv)); err != nil {
-					return err
-				}
-			}
-		}
-		for f := 0; f < rippleFrames; f++ {
-			if err := sprite(rippleID(ti, f, false), a.r.RippleSprite(t.Line.Color, f)); err != nil {
-				return err
-			}
-			if err := sprite(rippleID(ti, f, true), a.r.RippleSprite(alarm, f)); err != nil {
-				return err
-			}
-		}
-	}
 	return w.Flush()
+}
+
+// send gives the terminal image id the first time it's needed. Only the
+// pictures trains actually show get made: a train has 64 (16 angles, 4
+// light levels) and 24 ripple frames, but shows one or two at a time.
+func (a *App) send(w *bufio.Writer, id int, draw func() *Canvas) error {
+	if a.sent[id] {
+		return nil
+	}
+	c := draw()
+	buf := make([]byte, c.W*c.H*4)
+	c.RGBA8(buf)
+	a.sent[id] = true
+	return a.k.upload(w, id, 32, c.W, c.H, buf)
 }
 
 func (a *App) draw(w *bufio.Writer) error {
@@ -566,7 +560,6 @@ func (a *App) draw(w *bufio.Writer) error {
 	w.WriteString("\x1b[?2026h") // synchronized update: show the frame all at once
 	textBG := "\x1b[49m"         // default background, so the map image shows through
 	out := w                     // where the text goes: to the terminal, or (braille) into a frame first
-	var frame bytes.Buffer
 	if a.mode == "pixel" {
 		if err := a.drawLitLines(w); err != nil {
 			return err
@@ -584,12 +577,23 @@ func (a *App) draw(w *bufio.Writer) error {
 			pos, ang := t.Line.Path.At(t.S)
 			p := a.r.V.P(pos)
 			if rp, ok := rippleFor(a.sc, t); ok {
-				f := int(rp*rippleFrames) % rippleFrames
-				a.k.place(w, 2+ti*2, rippleID(ti, f, t.Held()), p.X-rs/2, p.Y-rs/2, a.cellW, a.cellH, zRipple)
+				f, held := int(rp*rippleFrames)%rippleFrames, t.Held()
+				col := t.Line.Color
+				if held {
+					col = alarm
+				}
+				if err := a.send(w, rippleID(ti, f, held), func() *Canvas { return a.r.RippleSprite(col, f) }); err != nil {
+					return err
+				}
+				a.k.place(w, 2+ti*2, rippleID(ti, f, held), p.X-rs/2, p.Y-rs/2, a.cellW, a.cellH, zRipple)
 			} else {
 				a.k.hide(w, 2+ti*2)
 			}
-			a.k.place(w, 1+ti*2, bodyID(ti, angleStep(ang), fillLevel(t.Fill)), p.X-bs/2, p.Y-bs/2, a.cellW, a.cellH, zTrain)
+			step, lv := angleStep(ang), fillLevel(t.Fill)
+			if err := a.send(w, bodyID(ti, step, lv), func() *Canvas { return a.r.BodySprite(t.Line.Color, step, lv) }); err != nil {
+				return err
+			}
+			a.k.place(w, 1+ti*2, bodyID(ti, step, lv), p.X-bs/2, p.Y-bs/2, a.cellW, a.cellH, zTrain)
 		}
 		if a.ty != nil { // markers and the status box, as images
 			if err := a.drawText(w, th); err != nil {
@@ -624,7 +628,11 @@ func (a *App) draw(w *bufio.Writer) error {
 		// The whole frame goes into a buffer first, and only the cells
 		// that changed are sent (see textscreen.go): no flicker in a
 		// terminal without synchronized updates, like macOS Terminal.
-		out = bufio.NewWriter(&frame)
+		a.frame.Reset()
+		if a.frameW == nil {
+			a.frameW = bufio.NewWriterSize(&a.frame, 64<<10)
+		}
+		out = a.frameW
 		a.r.Braille(out, a.sc, a.cols, a.mapRows, false)
 		textBG = bgSeq(th.Paper)
 	}
@@ -643,7 +651,7 @@ func (a *App) draw(w *bufio.Writer) error {
 	}
 	if out != w {
 		out.Flush()
-		a.text.send(w, frame.Bytes(), a.cols, a.rows)
+		a.text.send(w, a.frame.Bytes(), a.cols, a.rows)
 	}
 	w.WriteString("\x1b[?2026l")
 	err := w.Flush()

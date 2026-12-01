@@ -65,7 +65,7 @@ func main() {
 		}
 	}
 	mode := flag.String("mode", "auto", "auto, pixel or braille")
-	theme := flag.String("theme", "day", "day or cyber")
+	theme := flag.String("theme", "", "day or cyber (default: cyber for pixels, day for braille)")
 	fps := flag.Int("fps", 60, "frames per second")
 	inline := flag.Bool("inline", false, "send images inline instead of through temp files")
 	calm := flag.Bool("calm", false, "reduced motion: no pulse ripples")
@@ -76,7 +76,7 @@ func main() {
 	snapAt := flag.Float64("at", 20, "snapshot this many seconds into the demo")
 	snapCell := flag.String("cell", "14x30", "snapshot cell size in pixels, WxH (.png only)")
 	flag.Parse()
-	if _, ok := themes[*theme]; !ok {
+	if _, ok := themes[*theme]; !ok && *theme != "" {
 		fmt.Fprintln(os.Stderr, "unknown -theme; use day or cyber")
 		os.Exit(2)
 	}
@@ -107,6 +107,7 @@ type App struct {
 	rebuilt      chan *Renderer // a map redrawn in the background (a line changed style)
 	rebuilding   bool
 	theme        string
+	themeSet     bool // the theme was picked (-theme or t), so it no longer follows the display mode
 	mode         string
 	canPixel     bool
 	cols, rows   int
@@ -182,16 +183,26 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 		}
 	}()
 
+	// Switch to Trackside's own screen first: a terminal that doesn't know
+	// the image questions below may print them as text, and there they're
+	// cleared with the first frame rather than left in your scrollback.
+	w.WriteString("\x1b[?1049h\x1b[?25l")
+	w.Flush()
+
 	// Ask whether the terminal shows images. If it hasn't answered at all
 	// (busy, or slow to start), ask once more rather than settle for braille.
-	inlineOK, fileOK, answered := detectGraphics(w, in)
-	if !answered {
+	// macOS Terminal can't show images, so it isn't asked.
+	var inlineOK, fileOK, answered bool
+	if os.Getenv("TERM_PROGRAM") != "Apple_Terminal" {
 		inlineOK, fileOK, answered = detectGraphics(w, in)
+		if !answered {
+			inlineOK, fileOK, answered = detectGraphics(w, in)
+		}
 	}
-	debugf("graphics: inline %v, temp files %v, terminal answered %v", inlineOK, fileOK, answered)
+	debugf("graphics: TERM_PROGRAM %q, inline %v, temp files %v, terminal answered %v", os.Getenv("TERM_PROGRAM"), inlineOK, fileOK, answered)
 	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1), litReady: make(chan litImages, 64),
-		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
-		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, placed: map[int]int{}}}
+		theme: theme, themeSet: theme != "", canPixel: inlineOK || fileOK, screen: screenMenu,
+		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, none: !inlineOK && !fileOK, placed: map[int]int{}}}
 	app.in = in
 	app.sc = app.backdrop()
 	// Always open on the menu (over the live map, dimmed, if agents are on
@@ -210,8 +221,10 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 			app.note = " · this terminal can't show images, using braille"
 		}
 	}
+	if !app.themeSet {
+		app.theme = defaultTheme(app.mode)
+	}
 
-	w.WriteString("\x1b[?1049h\x1b[?25l")
 	defer func() {
 		app.k.deleteAll(w)
 		w.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
@@ -319,7 +332,7 @@ func (a *App) handleKey(key string) (quit, relayout bool) {
 	case key == "q" || key == "ctrl-c":
 		return true, false
 	case key == "t":
-		a.theme = nextTheme(a.theme)
+		a.theme, a.themeSet = nextTheme(a.theme), true
 		return false, true
 	case key == "m":
 		return false, a.switchDisplay()
@@ -859,6 +872,12 @@ var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 // the live map from the events file) to a file, for checking the look
 // without a terminal.
 func snapshot(theme, mode, path, size, cell, screen string, at float64, calm bool) error {
+	if theme == "" {
+		theme = "day"
+		if strings.HasSuffix(path, ".png") && mode != "braille" { // a picture of pixel mode
+			theme = defaultTheme("pixel")
+		}
+	}
 	th := themes[theme]
 	sc, live := NewScene(), NewScene()
 	app := &App{sc: sc, demo: sc, live: live, screen: screen, theme: theme}
@@ -911,7 +930,7 @@ func snapshot(theme, mode, path, size, cell, screen string, at float64, calm boo
 			// Braille is text: draw a frame exactly as Trackside would to a
 			// terminal (one that can't show images), and replay it on a
 			// pretend one.
-			app.mode, app.k = "braille", &kitty{placed: map[int]int{}}
+			app.mode, app.k = "braille", &kitty{none: true, placed: map[int]int{}}
 			app.r = NewRenderer(sc, app.cols*2, app.mapRows*4, brailleStyle, th, sc.LineStyles())
 			app.r.Dim = dimFor(screen)
 			var out bytes.Buffer

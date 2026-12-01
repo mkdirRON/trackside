@@ -3,7 +3,7 @@
 Watch your AI agents run like trains. Each agent is a line on a subway map in
 your terminal, and its train moves as the agent works.
 
-![Trackside in pixel mode, showing eight agents: most working, one waiting for approval, one resting and one disconnected](docs/trackside.png)
+![Trackside in pixel mode, in the dark theme, showing eight agents: most working, one waiting for approval, one resting and one disconnected](docs/trackside.png)
 
 Trackside is early. It works with Claude Code and Codex, and anything else
 that can run a command can join through `trackside emit`. It has been tested
@@ -53,7 +53,7 @@ Trackside draws the map two ways:
 ![The same map in braille mode, as macOS Terminal draws it: each line is a row of small clusters of dots](docs/trackside-braille.png)
 
 *Braille mode in macOS Terminal, in the same size window as the picture at
-the top.*
+the top. Braille starts in the light theme; press `t` for the dark one.*
 
 Trackside checks what your terminal can do when it starts and picks pixels
 if it can. To switch at any time, choose **Display** on the main menu, or
@@ -172,7 +172,7 @@ On the menu, use `↑` `↓` (or `j` `k`) and `enter`, or press `1` to `5`.
 
 | Option | Does |
 | --- | --- |
-| `-theme day` or `-theme cyber` | Pick the theme to start with |
+| `-theme day` or `-theme cyber` | Pick the theme to start with. Otherwise pixel mode starts dark ("cyber") and braille light ("day") |
 | `-calm` | Reduce motion: no pulsing rings, and the stripes stand still |
 | `-mode pixel` or `-mode braille` | Force a renderer (the default, `auto`, picks for you) |
 | `-demo` | Open straight on the demo |

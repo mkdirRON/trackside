@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -92,5 +93,40 @@ func TestDetectGraphicsWaitsForLateAnswers(t *testing.T) {
 		if inline != c.inline || file != c.file || !answered {
 			t.Errorf("%s: inline=%v file=%v answered=%v, want %v %v true", c.name, inline, file, answered, c.inline, c.file)
 		}
+	}
+}
+
+// demoAt is the demo scene t seconds in.
+func demoAt(t float64) *Scene {
+	sc := NewScene()
+	d := NewDemo()
+	d.Start = time.Now().Add(-time.Duration(t * float64(time.Second)))
+	for tt := 0.0; tt < t; tt += 1.0 / 30 {
+		for _, e := range d.Tick(1.0 / 30) {
+			sc.Apply(e)
+		}
+		sc.Update(1.0 / 30)
+	}
+	return sc
+}
+
+// In a terminal that can't show images, Trackside sends no image commands
+// at all: macOS Terminal prints them as text.
+func TestBrailleSendsNoImageCommands(t *testing.T) {
+	live, demo := NewScene(), demoAt(5)
+	a := &App{sc: demo, live: live, demo: demo, screen: screenMap, mode: "braille", theme: "day",
+		k: &kitty{none: true, placed: map[int]int{}}, rebuilt: make(chan *Renderer, 1)}
+	var out bytes.Buffer
+	w := bufio.NewWriter(&out)
+	if err := a.layout(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.draw(w); err != nil {
+		t.Fatal(err)
+	}
+	a.k.deleteAll(w) // as on quitting
+	w.Flush()
+	if strings.Contains(out.String(), "\x1b_") {
+		t.Error("an image command was sent")
 	}
 }

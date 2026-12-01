@@ -135,6 +135,7 @@ type tempFile struct {
 type kitty struct {
 	useFile bool // send big images through temp files
 	inline  bool // the terminal takes images sent inline
+	none    bool // the terminal can't show images: send it no image commands (some print them as text)
 	pending []tempFile
 	placed  map[int]int // slot -> image id currently shown there
 }
@@ -211,7 +212,9 @@ func (k *kitty) hide(w *bufio.Writer, slot int) {
 }
 
 func (k *kitty) deleteAll(w *bufio.Writer) {
-	w.WriteString("\x1b_Ga=d,d=A,q=2\x1b\\")
+	if !k.none {
+		w.WriteString("\x1b_Ga=d,d=A,q=2\x1b\\")
+	}
 	k.placed = map[int]int{}
 }
 

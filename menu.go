@@ -315,9 +315,33 @@ func (a *App) overlay(th Theme) []label {
 		if a.chat.open {
 			out = append(out, a.chatRows(th)...)
 		}
-		return out
+		return append(out, a.askBar(th)...)
 	}
-	return a.panel(th)
+	return append(a.panel(th), a.askBar(th)...)
+}
+
+// askBar is a question waiting for your y or n, along the top of any screen
+// where the Conductor's drawer isn't showing it: a crew member waiting for
+// you must never wait unseen.
+func (a *App) askBar(th Theme) []label {
+	if len(a.asks) == 0 || (a.screen == screenMap && a.chat.open) {
+		return nil
+	}
+	q := a.asks[0]
+	keys := "  y allow · n deny"
+	if q.start {
+		keys = "  y start · n no · c shows the task"
+	}
+	plain := " Needs you: " + q.title
+	if n := utf8.RuneCountInString(plain + keys); n > a.cols {
+		plain = string([]rune(plain)[:max(1, a.cols-utf8.RuneCountInString(keys)-1)]) + "…"
+	}
+	plain += keys
+	pad := strings.Repeat(" ", max(0, a.cols-utf8.RuneCountInString(plain)))
+	bg := bgSeq(th.Paper.Mix(alarm, 0.18))
+	return []label{{row: 1, col: 1, width: utf8.RuneCountInString(plain + pad),
+		text:  bg + fgSeq(alarm) + "\x1b[1m" + " Needs you: " + "\x1b[22m" + fgSeq(th.Label) + strings.TrimPrefix(plain, " Needs you: ") + pad,
+		plain: plain + pad}}
 }
 
 // clearRows are the card asking before the live map is cleared.

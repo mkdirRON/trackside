@@ -15,8 +15,9 @@ import (
 // trackside mcp is a small MCP server: the tools the Conductor's brain (a
 // Claude Code session Trackside runs in the background) uses to see the
 // live map. MCP is JSON-RPC 2.0, one message per line on stdin and stdout.
-// It only reads: what the running app shows (live.json) and the events
-// file.
+// Its looking tools read what the running app shows (live.json) and the
+// events file; its crew tools ask the app that started the brain, through
+// that app's socket (crew.go).
 
 type rpcMsg struct {
 	ID     json.RawMessage `json:"id,omitempty"`
@@ -24,7 +25,39 @@ type rpcMsg struct {
 	Params json.RawMessage `json:"params,omitempty"`
 }
 
+// crewTools are the tools that reach the app that started the brain.
+var crewTools = map[string]bool{"start_crew": true, "crew": true, "crew_result": true, "stop_crew": true}
+
 var mcpTools = []map[string]any{
+	{
+		"name":        "start_crew",
+		"description": "Ask the person to start a crew member: an agent that does one task in its own git worktree of a repo. Returns at once; the person confirms on screen, and the crew tool shows their answer.",
+		"inputSchema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"folder": map[string]any{"type": "string", "description": "the repo's folder, as a full path"},
+				"name":   map[string]any{"type": "string", "description": "a short name: lowercase letters, digits and dashes"},
+				"task":   map[string]any{"type": "string", "description": "the task, complete enough to do without asking questions"},
+				"agent":  map[string]any{"type": "string", "description": "which agent to use (default claude; the crew tool lists them)"},
+			},
+			"required": []string{"folder", "name", "task"},
+		},
+	},
+	{
+		"name":        "crew",
+		"description": "The crew members and how each stands, and which agents can be started.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+	},
+	{
+		"name":        "crew_result",
+		"description": "A finished crew member's summary, its commits, anything it left uncommitted, and its worktree.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}, "required": []string{"name"}},
+	},
+	{
+		"name":        "stop_crew",
+		"description": "Stop a crew member. Its worktree and branch are kept.",
+		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}}, "required": []string{"name"}},
+	},
 	{
 		"name": "agents",
 		"description": "Every agent on Trackside's live map: its line letter, its name (the folder it works in), " +
@@ -140,6 +173,9 @@ func (a *App) publishLive() {
 
 // mcpCall runs one tool on the live map as the app shows it now.
 func mcpCall(name string, args map[string]string, now time.Time) (string, error) {
+	if crewTools[name] {
+		return callCrew(name, args)
+	}
 	data, err := os.ReadFile(livePath())
 	var agents []liveAgent
 	if err == nil {

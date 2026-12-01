@@ -18,7 +18,11 @@ import (
 // activity (see mcp.go), and it has no built-in tools at all, so it can't
 // read files, edit them or run commands.
 
-const conductorPrompt = `You are the Conductor in Trackside, a terminal app that shows the user's AI coding agents (Claude Code and Codex sessions) as lines on a subway map. In this version you can only look: the agents tool lists who is on the live map, and the activity tool shows one agent's recent steps. You can't start, stop or message agents yet; if asked to, say so. The tools record only labels (a tool name and a short label like "Edit · main.go"), never prompts, commands or replies, so don't guess what an agent was asked to do. Your replies appear in a narrow terminal panel: answer in a few short, plain sentences, with no markdown, lists or tables. Name agents by line letter and name, like "M planner".`
+const conductorPrompt = `You are the Conductor in Trackside, a terminal app that shows the user's AI coding agents (Claude Code and Codex sessions) as lines on a subway map. The agents tool lists who is on the live map and the activity tool shows one agent's recent steps. Those tools record only labels (a tool name and a short label like "Edit · main.go"), never prompts, commands or replies, so don't guess what an agent was asked to do. You can't message or steer the user's own sessions.
+
+You can also start a crew member: an agent of your own that does one task in its own git worktree (a separate copy of a repo, on its own branch), so the user's checkout is never touched. Start one only when the user asks for work to be done. start_crew needs the repo folder as a full path (ask the user if you don't know it), a short name (lowercase letters, digits, dashes) and the task, written so the agent can do it without asking questions; it may also name the agent (the crew tool lists which exist; claude is the default). Starting one only asks the user: they confirm on screen, so tell them that, and use the crew tool to see whether they said yes. One crew member at a time. A crew member may change files in its worktree without asking; anything else asks the user. When it's done, crew_result shows its summary and commits; tell the user its branch, and that merging it is up to them. stop_crew stops one.
+
+Your replies appear in a narrow terminal panel: answer in a few short, plain sentences, with no markdown, lists or tables. Name agents by line letter and name, like "M planner".`
 
 type chatLine struct{ who, text string } // who: "you", "conductor" or "note"
 
@@ -31,6 +35,7 @@ type conductor struct {
 	used    float64 // how much of the plan's five-hour limit is used, 0..1
 	usedNow bool    // ...once a reply has said
 	self    string  // the program the brain runs for Trackside's tools: this one, unless a test says
+	sock    string  // this window's socket, for the brain's crew tools
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	events  chan brainEvent // from the brain's output; nil until it's started
@@ -123,14 +128,16 @@ func (c *conductor) start() error {
 			return err
 		}
 	}
-	mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"trackside": map[string]any{"command": self, "args": []string{"mcp"}}}})
+	mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"trackside": map[string]any{
+		"command": self, "args": []string{"mcp"}, "env": map[string]string{"TRACKSIDE_SOCKET": c.sock}}}})
 	dir := filepath.Join(dataDir(), "conductor")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	cmd := exec.Command("claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--tools", "", "--mcp-config", string(mcp), "--strict-mcp-config",
-		"--allowedTools", "mcp__trackside__agents mcp__trackside__activity", "--setting-sources", "project,local",
+		"--allowedTools", "mcp__trackside__agents mcp__trackside__activity mcp__trackside__start_crew mcp__trackside__crew mcp__trackside__crew_result mcp__trackside__stop_crew",
+		"--setting-sources", "project,local",
 		"--no-session-persistence", "--system-prompt", conductorPrompt)
 	cmd.Dir = dir
 	if log, err := os.OpenFile(filepath.Join(dataDir(), "conductor.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600); err == nil {
@@ -220,6 +227,9 @@ func (a *App) chatKey(key string) (quit bool) {
 		c.open = false
 	case "enter":
 		if text := strings.TrimSpace(string(c.input)); text != "" && !c.busy {
+			if c.cmd == nil && a.listenCrew() == nil {
+				c.sock = a.sock // the brain's crew tools reach this window through it
+			}
 			c.send(text)
 			c.input = nil
 		}
@@ -283,7 +293,7 @@ func (a *App) chatRows(th Theme) []label {
 		say(c.partial, text)
 	}
 	if len(c.lines) == 0 {
-		say("Ask about your agents: who needs approval, what has one been doing.", faint+"\x1b[3m")
+		say("Ask about your agents (who needs approval, what has one been doing), or ask for work: a crew member does it in its own copy of a repo.", faint+"\x1b[3m")
 	}
 
 	add("Conductor", text+"\x1b[1m"+"Conductor")
@@ -293,26 +303,50 @@ func (a *App) chatRows(th Theme) []label {
 	}
 	add(plan, faint+plan)
 	add("", "")
-	room := a.mapRows - len(rows) - 4 // the input, its status, the keys, and a blank above them
+	// The foot: a question waiting for your y or n, or else what you're typing.
+	var foot [][2]string
+	if len(a.asks) > 0 {
+		q, alarmCol := a.asks[0], fgSeq(alarm)
+		for i, line := range q.lines {
+			style := text
+			if i == 0 {
+				style = alarmCol + "\x1b[1m"
+			}
+			for _, l := range wrap(line, inner) {
+				if len(foot) < a.mapRows/2 {
+					foot = append(foot, [2]string{l, style + l})
+				}
+			}
+		}
+		keys := "y allow · n deny"
+		if q.start {
+			keys = "y start · n no"
+		}
+		if more := len(a.asks) - 1; more > 0 {
+			keys += fmt.Sprintf(" · %d more", more)
+		}
+		foot = append(foot, [2]string{"", ""}, [2]string{keys, faint + keys})
+	} else {
+		status := ""
+		if c.busy {
+			status = "thinking " + spinner()
+		}
+		in := "> " + string(c.input)
+		if n := utf8.RuneCountInString(in); n > inner-1 { // show the end of a long message
+			in = "…" + string([]rune(in)[n-(inner-2):])
+		}
+		keys := "enter send · esc close"
+		foot = [][2]string{{status, faint + status}, {in + "▏", text + in + accent + "▏"}, {keys, faint + keys}}
+	}
+	room := a.mapRows - len(rows) - len(foot) - 1 // a blank above the foot
 	if len(body) > room {
-		body = body[len(body)-room:]
+		body = body[len(body)-max(0, room):]
 	}
 	rows = append(rows, body...)
-	for len(rows) < a.mapRows-3 {
+	for len(rows) < a.mapRows-len(foot) {
 		add("", "")
 	}
-	status := ""
-	if c.busy {
-		status = "thinking " + spinner()
-	}
-	add(status, faint+status)
-	in := "> " + string(c.input)
-	if n := utf8.RuneCountInString(in); n > inner-1 { // show the end of a long message
-		in = "…" + string([]rune(in)[n-(inner-2):])
-	}
-	add(in+"▏", text+in+accent+"▏")
-	keys := "enter send · esc close"
-	add(keys, faint+keys)
+	rows = append(rows, foot...)
 
 	col := a.cols - width + 1
 	var out []label

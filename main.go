@@ -15,6 +15,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -132,14 +133,20 @@ type App struct {
 	text         textScreen   // braille: what the screen shows, so a frame sends only what changed
 	frame        bytes.Buffer // braille: the frame being made, reused from frame to frame
 	frameW       *bufio.Writer
-	autoBraille  bool         // braille only because the pixel size couldn't be read: try pixels again
-	retryPixels  time.Time    // ...at this time
-	screen       string       // screenMenu, screenConnect or screenMap
-	sel          int          // highlighted menu item
-	conn         connectState // the Connect screen
-	chat         conductor    // the Conductor's chat drawer (c on the live map)
-	published    []byte       // the live map as last written to live.json, for the Conductor's tools
-	connectFirst bool         // no agent was set up at launch: the menu offers to connect one first
+	autoBraille  bool           // braille only because the pixel size couldn't be read: try pixels again
+	retryPixels  time.Time      // ...at this time
+	screen       string         // screenMenu, screenConnect or screenMap
+	sel          int            // highlighted menu item
+	conn         connectState   // the Connect screen
+	chat         conductor      // the Conductor's chat drawer (c on the live map)
+	published    []byte         // the live map as last written to live.json, for the Conductor's tools
+	crew         []*crewMember  // the Conductor's crew (crew.go)
+	crewEvents   chan crewEvent // what crew members say
+	crewReqs     chan crewReq   // the brain's crew tool calls
+	asks         []*ask         // questions waiting for your y or n, oldest first
+	sock         string         // this window's socket for the brain's crew tools
+	listener     net.Listener
+	connectFirst bool // no agent was set up at launch: the menu offers to connect one first
 
 	// Pixel mode only. Images are made when first needed and forgotten
 	// whenever layout clears the screen.
@@ -217,6 +224,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	debugf("graphics: TERM_PROGRAM %q, inline %v, temp files %v, terminal answered %v", os.Getenv("TERM_PROGRAM"), inlineOK, fileOK, answered)
 	app := &App{live: live, demo: demo, script: NewDemo(), tail: tail, rebuilt: make(chan *Renderer, 1), litReady: make(chan litImages, 64),
 		theme: theme, canPixel: inlineOK || fileOK, screen: screenMenu,
+		crewEvents: make(chan crewEvent, 64), crewReqs: make(chan crewReq),
 		k: &kitty{useFile: fileOK && !forceInline, inline: inlineOK, none: !inlineOK && !fileOK, placed: map[int]int{}}}
 	app.in = in
 	app.sc = app.backdrop()
@@ -241,6 +249,8 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	}
 
 	defer func() {
+		app.stopCrew()
+		app.closeCrew()
 		app.chat.stop()
 		app.k.deleteAll(w)
 		w.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
@@ -267,6 +277,10 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 		select {
 		case ev := <-app.chat.events: // nil, and so never ready, until the Conductor is started
 			app.chat.heard(ev)
+		case ev := <-app.crewEvents:
+			app.crewHeard(ev)
+		case r := <-app.crewReqs:
+			app.handleCrewReq(r)
 		case b, ok := <-in:
 			if !ok {
 				return nil
@@ -348,6 +362,22 @@ func rippleID(train, f int, red bool) int {
 // handleKey acts on one key press. It reports whether to quit and whether the
 // screen needs laying out again.
 func (a *App) handleKey(key string) (quit, relayout bool) {
+	if len(a.asks) > 0 { // a question is waiting: y and n answer it, on any screen
+		if key == "y" || key == "n" {
+			if time.Since(a.asks[0].at) >= answerGrace { // a key already on its way doesn't count
+				a.answer(key == "y")
+			}
+			return false, false
+		}
+		if key == "c" && !a.chat.open && a.chatFits() { // see the whole card, from any screen
+			relayout := a.screen != screenMap || a.sc != a.live
+			a.screen, a.sc, a.chat.open = screenMap, a.live, true
+			return false, relayout
+		}
+		if a.chat.open && key != "esc" && key != "ctrl-c" {
+			return false, false // typing waits until it's answered
+		}
+	}
 	if a.chat.open { // typing goes into the message
 		return a.chatKey(key), false
 	}

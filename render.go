@@ -30,20 +30,28 @@ type Theme struct {
 //	        colours (the default).
 //	cyber — the same map in the cyberpunk palettes on deep blue, kept quiet.
 var themes = map[string]Theme{
-	"day": {Paper: hex(0xf6f5f1), Water: hex(0xe6eaeb), Park: hex(0xebeee9),
+	"day": {
+		Paper: hex(0xf6f5f1), Water: hex(0xe6eaeb), Park: hex(0xebeee9),
 		StreetEdge: hex(0xe4e2e8), StreetMid: hex(0xdfdae6), StreetAlpha: 0.55, Road: hex(0xd6d2dc),
 		Coast: hex(0xd5dadb), Ink: hex(0x323c48), StationFill: hex(0xffffff), Label: hex(0x1b2129),
 		Faint: hex(0x4a5560),
-		Lines: [8]RGB{hex(0x9b1c31), hex(0x0e7c86), hex(0x41208c), hex(0x1f5fa8),
-			hex(0xc4570f), hex(0x148a4c), hex(0x9a2a8f), hex(0x57536a)}, Alarm: hex(0xce2c55), Stripe: hex(0xffffff), Train: hex(0x111318),
-		Glow: 0.1, BaseAlpha: 1},
-	"cyber": {Paper: hex(0x121a2c), Water: hex(0x0f1727), Park: hex(0x0f1626),
+		Lines: [8]RGB{
+			hex(0x9b1c31), hex(0x0e7c86), hex(0x41208c), hex(0x1f5fa8),
+			hex(0xc4570f), hex(0x148a4c), hex(0x9a2a8f), hex(0x57536a),
+		}, Alarm: hex(0xce2c55), Stripe: hex(0xffffff), Train: hex(0x111318),
+		Glow: 0.1, BaseAlpha: 1,
+	},
+	"cyber": {
+		Paper: hex(0x121a2c), Water: hex(0x0f1727), Park: hex(0x0f1626),
 		StreetEdge: hex(0x2f4a66), StreetMid: hex(0x53878b), StreetAlpha: 0.2, Road: hex(0x4a7a80),
 		Coast: hex(0x3f5554), Ink: hex(0xe2dfe0), StationFill: hex(0x121a2c), Label: hex(0xf2f0f1),
 		Faint: hex(0xc4c1c4),
-		Lines: [8]RGB{hex(0xa0e6d8), hex(0xe2dfe0), hex(0x9c86d8), hex(0xe8b4c8),
-			hex(0xe6c27a), hex(0x8cb8e8), hex(0xa8c98a), hex(0xe8a47a)}, Alarm: hex(0xce2c55), Stripe: hex(0x2c3650),
-		Glow: 0.12, BaseAlpha: 0.3},
+		Lines: [8]RGB{
+			hex(0xa0e6d8), hex(0xe2dfe0), hex(0x9c86d8), hex(0xe8b4c8),
+			hex(0xe6c27a), hex(0x8cb8e8), hex(0xa8c98a), hex(0xe8a47a),
+		}, Alarm: hex(0xce2c55), Stripe: hex(0x2c3650),
+		Glow: 0.12, BaseAlpha: 0.3,
+	},
 }
 
 var themeOrder = []string{"day", "cyber"}
@@ -83,10 +91,14 @@ type Style struct {
 }
 
 var (
-	pixelStyle = Style{Line: 3.2, Station: 3.5, StationEdge: 1.3, Inter: 5.2, InterEdge: 1.5,
-		TrainLen: 17, TrainW: 7.5, Streets: true, Filled: true, GlowW: 6.5, GlowBlur: 3, TickLen: 3.4, TickW: 2.6}
-	brailleStyle = Style{Line: 5, Station: 4.4, StationEdge: 3, Inter: 7.5, InterEdge: 3.5,
-		TrainLen: 14, TrainW: 8, InkTrains: true, TickLen: 5, TickW: 4}
+	pixelStyle = Style{
+		Line: 3.2, Station: 3.5, StationEdge: 1.3, Inter: 5.2, InterEdge: 1.5,
+		TrainLen: 17, TrainW: 7.5, Streets: true, Filled: true, GlowW: 6.5, GlowBlur: 3, TickLen: 3.4, TickW: 2.6,
+	}
+	brailleStyle = Style{
+		Line: 5, Station: 4.4, StationEdge: 3, Inter: 7.5, InterEdge: 3.5,
+		TrainLen: 14, TrainW: 8, InkTrains: true, TickLen: 5, TickW: 4,
+	}
 )
 
 // TickTip is where a station's tick ends — its label sits right beyond it.

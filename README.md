@@ -195,12 +195,46 @@ your Claude plan, so it needs the `claude` command, signed in. Each question
 uses your plan like any other Claude Code message, and the drawer shows how
 much of your plan's five-hour limit is used.
 
-This first version only looks. Its only tools are two of Trackside's own,
-`agents` and `activity` (served by `trackside mcp`). It has no tools to read
-files, edit them or run commands, and it can't start, stop or message agents.
-It knows what the hooks record: labels like `Edit · main.go`, never your
-prompts or replies. It starts with an empty conversation each time you open
-Trackside.
+The Conductor itself only looks and asks. Its tools are Trackside's own
+(served by `trackside mcp`): `agents` and `activity` to see the live map, and
+four for its crew. It has no tools to read files, edit them or run commands,
+and it can't message or steer the sessions you start yourself. It knows what
+the hooks record: labels like `Edit · main.go`, never your prompts or
+replies. It starts with an empty conversation each time you open Trackside.
+
+### The crew
+
+Ask the Conductor for work ("fix the failing tests in ~/code/app") and it
+can start a **crew member**: an agent that does that one task in its own git
+worktree, a separate copy of the repo on a branch of its own
+(`trackside/<name>`, in `~/.trackside/worktrees`). Your own checkout is
+never touched.
+
+- **You say yes first.** A card shows the agent, repo, branch, worktree and
+  the exact task; `y` starts it, `n` doesn't. The worktree starts from the
+  last commit, so uncommitted work isn't in it.
+- **It asks before anything risky.** Without asking it may change files in
+  its worktree and run read-only commands. Anything else (other commands,
+  writing outside its worktree, the network, `git push`) shows a card: `y`
+  allows it, `n` refuses. Waiting questions show along the top of every
+  screen; `c` opens the whole card.
+- **It's on the map** as `crew·<name>`, with the same labels-only steps as
+  any agent.
+- **When it's done** it commits on its branch, and the Conductor tells you
+  what it did. Merging the branch is up to you. Worktrees and branches are
+  never deleted.
+- **One at a time,** and quitting Trackside stops it.
+
+**Which agents can be crew.** Claude Code, which runs on your Claude plan,
+and any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
+(ACP): Gemini CLI, Goose, OpenCode, Cursor, Copilot and others, or Codex and
+Claude through their ACP adapters. List them in `~/.trackside/agents.json`,
+each with the command that starts it in ACP mode (each agent's docs give its
+flag), for example:
+
+```json
+{"agents": {"gemini": ["gemini", "--experimental-acp"]}}
+```
 
 ## Keys
 
@@ -283,6 +317,7 @@ images, each made the first time it's needed and then only moved, so a frame cos
 | `terminal.go` | The Kitty graphics protocol |
 | `main.go`, `menu.go`, `demo.go` | The program, its menu, and the demo |
 | `conductor.go`, `mcp.go` | The Conductor's chat and its brain, and the tools it uses |
+| `crew.go`, `backends.go` | The crew, and the Claude Code and ACP drivers behind it |
 
 Run the tests with `go test ./...`.
 
@@ -303,4 +338,6 @@ Run the tests with `go test ./...`.
   line break.
 - The Conductor's drawer covers the right-hand side of the map while it's
   open.
+- Crew members work only while Trackside runs. The ACP driver is tested
+  against a stand-in agent, not yet against a real one.
 - So far tested only on macOS, in Ghostty and Terminal.

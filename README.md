@@ -184,11 +184,30 @@ trackside emit -agent my-session -kind bye
 Trackside notices if the agent's process dies without sending `bye`. Keep
 secrets out of labels. `trackside emit -help` lists everything.
 
+## The Conductor
+
+Press `c` on the live map to open the Conductor: a chat down the right of the
+map where you can ask about your agents, such as "who needs approval?" or "what
+has coder been doing?". Type, press `enter` to send, and `esc` to close it.
+
+The answers come from Claude Code, which Trackside runs in the background on
+your Claude plan, so it needs the `claude` command, signed in. Each question
+uses your plan like any other Claude Code message, and the drawer shows how
+much of your plan's five-hour limit is used.
+
+This first version only looks. Its only tools are two of Trackside's own,
+`agents` and `activity` (served by `trackside mcp`). It has no tools to read
+files, edit them or run commands, and it can't start, stop or message agents.
+It knows what the hooks record: labels like `Edit · main.go`, never your
+prompts or replies. It starts with an empty conversation each time you open
+Trackside.
+
 ## Keys
 
 | Key | On the map |
 | --- | --- |
 | `esc` | Back to the menu |
+| `c` | Open the Conductor (on the live map) |
 | `t` | Switch theme (light "day" or dark "cyber") |
 | `m` | Switch between pixels and braille |
 | `space` | Pause |
@@ -263,6 +282,7 @@ images, each made the first time it's needed and then only moved, so a frame cos
 | `font.go`, `text.go` | The map's text, route bullets and status box |
 | `terminal.go` | The Kitty graphics protocol |
 | `main.go`, `menu.go`, `demo.go` | The program, its menu, and the demo |
+| `conductor.go`, `mcp.go` | The Conductor's chat and its brain, and the tools it uses |
 
 Run the tests with `go test ./...`.
 
@@ -279,4 +299,8 @@ Run the tests with `go test ./...`.
 - The menu card still uses the terminal's font.
 - After you connect an agent, a session of it that was already open may need
   restarting before it shows up. This hasn't been checked yet.
+- Pasting several lines into the Conductor sends the message at the first
+  line break.
+- The Conductor's drawer covers the right-hand side of the map while it's
+  open.
 - So far tested only on macOS, in Ghostty and Terminal.

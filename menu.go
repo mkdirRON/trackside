@@ -154,8 +154,14 @@ func splitKeys(b []byte) (keys []string, rest []byte) {
 			keys = append(keys, "enter")
 		case c == 3:
 			keys = append(keys, "ctrl-c")
-		default:
-			keys = append(keys, string(c))
+		case c == 0x7f || c == 8:
+			keys = append(keys, "backspace")
+		case !utf8.FullRune(b[i:]): // a character cut off at the end of the read: wait for the rest
+			return keys, b[i:]
+		default: // a character, which may take several bytes (é, ’, emoji)
+			r, n := utf8.DecodeRune(b[i:])
+			keys = append(keys, string(r))
+			i += n - 1
 		}
 	}
 	return keys, nil
@@ -302,10 +308,14 @@ func (a *App) panel(th Theme) []label {
 // overlay is the text drawn over the map on the current screen.
 func (a *App) overlay(th Theme) []label {
 	if a.screen == screenMap {
-		if a.ty != nil { // the markers are images
-			return nil
+		var out []label
+		if a.ty == nil { // otherwise the markers are images
+			out = a.labels(th)
 		}
-		return a.labels(th)
+		if a.chat.open {
+			out = append(out, a.chatRows(th)...)
+		}
+		return out
 	}
 	return a.panel(th)
 }

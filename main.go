@@ -56,6 +56,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "mcp": // run by the Conductor's brain (see mcp.go)
+			if err := serveMCP(os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "emit":
 			if err := emit(os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -131,6 +137,8 @@ type App struct {
 	screen       string       // screenMenu, screenConnect or screenMap
 	sel          int          // highlighted menu item
 	conn         connectState // the Connect screen
+	chat         conductor    // the Conductor's chat drawer (c on the live map)
+	published    []byte       // the live map as last written to live.json, for the Conductor's tools
 	connectFirst bool         // no agent was set up at launch: the menu offers to connect one first
 
 	// Pixel mode only. Images are made when first needed and forgotten
@@ -233,6 +241,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	}
 
 	defer func() {
+		app.chat.stop()
 		app.k.deleteAll(w)
 		w.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
 		w.Flush()
@@ -256,6 +265,8 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 	for {
 		relayout := false
 		select {
+		case ev := <-app.chat.events: // nil, and so never ready, until the Conductor is started
+			app.chat.heard(ev)
 		case b, ok := <-in:
 			if !ok {
 				return nil
@@ -303,6 +314,7 @@ func run(demoFirst, calm bool, mode, theme string, fps int, forceInline bool) er
 					app.live.Apply(e)
 					app.heard(e)
 				}
+				app.publishLive()
 				nextPoll = now.Add(100 * time.Millisecond)
 			}
 			if now.After(nextAlive) { // agents that vanished without a goodbye
@@ -336,6 +348,9 @@ func rippleID(train, f int, red bool) int {
 // handleKey acts on one key press. It reports whether to quit and whether the
 // screen needs laying out again.
 func (a *App) handleKey(key string) (quit, relayout bool) {
+	if a.chat.open { // typing goes into the message
+		return a.chatKey(key), false
+	}
 	switch {
 	case key == "q" || key == "ctrl-c":
 		return true, false
@@ -350,6 +365,8 @@ func (a *App) handleKey(key string) (quit, relayout bool) {
 		a.screen = screenMenu
 		a.sc = a.backdrop()
 		return false, true
+	case key == "c" && a.sc == a.live && a.chatFits(): // the Conductor sees the live map, not the demo
+		a.chat.open = true
 	case key == "a" && a.sc == a.demo: // stands in for answering the demo's permission prompt
 		for _, e := range a.script.Approve() {
 			a.demo.Apply(e)
@@ -819,7 +836,7 @@ func (a *App) boxEntries(th Theme) []boxEntry {
 
 // boxKeys is the key help in the box's bottom border.
 func (a *App) boxKeys() string {
-	keys := "esc menu · t theme · q quit"
+	keys := "esc menu · c conductor · t theme · q quit"
 	if a.sc == a.demo {
 		keys = "esc menu · a approve · t theme · q quit"
 	}

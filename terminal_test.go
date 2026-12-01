@@ -187,7 +187,18 @@ func TestPixelModePlacesOnlyImagesItSent(t *testing.T) {
 		t.Error("the map of one scene was reused for another")
 	}
 	frames(20)
+	a.handleKey("c") // the Conductor's drawer, over the pixel map
+	a.chat.lines = []chatLine{{"you", "who needs approval?"}, {"conductor", "Z reviewer is waiting for you."}}
+	if !a.chat.open {
+		t.Fatal("c should open the drawer on the live map")
+	}
+	frames(10)
+	a.handleKey("esc")
+	frames(5)
 	w.Flush()
+	if !strings.Contains(out.String(), "Z reviewer is waiting for you.") {
+		t.Error("the drawer wasn't drawn in pixel mode")
+	}
 
 	cmd := regexp.MustCompile(`\x1b_G([^;\x1b]*)`)
 	sent, placed := map[string]bool{}, 0

@@ -91,9 +91,21 @@ const maxEventsFile = 4 << 20
 // OpenTail replays events newer than `since` and then follows new ones.
 func OpenTail(path string, since time.Duration) (*Tail, []Event) {
 	t := &Tail{path: path}
+	out, size := recentEvents(path, since)
+	t.off = size
+	if size > maxEventsFile { // start a fresh file; agents recreate it on next write
+		os.Rename(path, path+".1")
+		t.off = 0
+	}
+	return t, out
+}
+
+// recentEvents reads the events newer than `since`, and how big the file
+// is. It only reads (OpenTail is the one that sets a full file aside).
+func recentEvents(path string, since time.Duration) ([]Event, int64) {
 	f, err := os.Open(path)
 	if err != nil {
-		return t, nil
+		return nil, 0
 	}
 	defer f.Close()
 	info, _ := f.Stat()
@@ -113,12 +125,7 @@ func OpenTail(path string, since time.Duration) (*Tail, []Event) {
 			out = append(out, e)
 		}
 	}
-	t.off = size
-	if size > maxEventsFile { // start a fresh file; agents recreate it on next write
-		os.Rename(path, path+".1")
-		t.off = 0
-	}
-	return t, out
+	return out, size
 }
 
 // Poll returns events written since the last call, oldest first. Hooks run

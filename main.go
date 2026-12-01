@@ -124,6 +124,7 @@ type App struct {
 	mapID        int          // the map's image id: 1 or 2, alternating so a new map never blinks
 	textAlt      map[int]bool // per text slot: whether its picture is under its second id
 	lastBraille  time.Time    // when braille was last drawn (it's drawn less often)
+	text         textScreen   // braille: what the screen shows, so a frame sends only what changed
 	autoBraille  bool         // braille only because the pixel size couldn't be read: try pixels again
 	retryPixels  time.Time    // ...at this time
 	screen       string       // screenMenu, screenConnect or screenMap
@@ -494,6 +495,7 @@ func (a *App) layout(w *bufio.Writer) error {
 	// Clear with the default background: a cell with its own background
 	// colour would cover the map image.
 	w.WriteString("\x1b[0m\x1b[2J")
+	a.text.reset()
 	a.prevLabels = nil
 
 	a.ty = nil
@@ -555,6 +557,8 @@ func (a *App) draw(w *bufio.Writer) error {
 	th := themes[a.theme]
 	w.WriteString("\x1b[?2026h") // synchronized update: show the frame all at once
 	textBG := "\x1b[49m"         // default background, so the map image shows through
+	out := w                     // where the text goes: to the terminal, or (braille) into a frame first
+	var frame bytes.Buffer
 	if a.mode == "pixel" {
 		if err := a.drawLitLines(w); err != nil {
 			return err
@@ -609,21 +613,29 @@ func (a *App) draw(w *bufio.Writer) error {
 			return w.Flush()
 		}
 		a.lastBraille = time.Now()
-		a.r.Braille(w, a.sc, a.cols, a.mapRows, false)
+		// The whole frame goes into a buffer first, and only the cells
+		// that changed are sent (see textscreen.go): no flicker in a
+		// terminal without synchronized updates, like macOS Terminal.
+		out = bufio.NewWriter(&frame)
+		a.r.Braille(out, a.sc, a.cols, a.mapRows, false)
 		textBG = bgSeq(th.Paper)
 	}
 	a.prevLabels = a.overlay(th)
 	for _, l := range a.prevLabels {
-		fmt.Fprintf(w, "\x1b[%d;%dH\x1b[0m%s%s\x1b[0m", l.row, l.col, textBG, strings.ReplaceAll(l.text, "\x1b[0m", "\x1b[0m"+textBG))
+		fmt.Fprintf(out, "\x1b[%d;%dH\x1b[0m%s%s\x1b[0m", l.row, l.col, textBG, strings.ReplaceAll(l.text, "\x1b[0m", "\x1b[0m"+textBG))
 	}
 	if a.screen == screenMap {
 		if a.ty == nil { // otherwise it's an image, drawn with the markers
-			a.statusBox(w, th)
+			a.statusBox(out, th)
 		}
 	} else { // no legend behind the menu: just the background colour
 		for r := a.mapRows + 1; r <= a.rows; r++ {
-			fmt.Fprintf(w, "\x1b[%d;1H\x1b[0m%s\x1b[2K", r, bgSeq(th.Paper))
+			fmt.Fprintf(out, "\x1b[%d;1H\x1b[0m%s\x1b[2K", r, bgSeq(th.Paper))
 		}
+	}
+	if out != w {
+		out.Flush()
+		a.text.send(w, frame.Bytes(), a.cols, a.rows)
 	}
 	w.WriteString("\x1b[?2026l")
 	err := w.Flush()

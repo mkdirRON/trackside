@@ -15,9 +15,9 @@ import (
 )
 
 // termGrid is a tiny terminal: just enough of one to replay what Trackside
-// writes in braille mode (cursor moves, colours, erasing, text) and draw it
-// as a picture. Snapshots use it to show braille mode exactly as a terminal
-// would, without one.
+// writes in braille mode (cursor moves, colours, erasing, text). Braille
+// mode uses it to work out which cells a frame changes (textscreen.go), and
+// snapshots to draw braille mode as a picture, exactly as a terminal would.
 type termGrid struct {
 	cols, rows   int
 	cells        []termCell

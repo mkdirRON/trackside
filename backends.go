@@ -67,7 +67,7 @@ type agentKind struct {
 // agents are the agents the Conductor can start, by name: claude, plus
 // every agent in ~/.trackside/agents.json.
 func agents() map[string]agentKind {
-	out := map[string]agentKind{"claude": {startClaude, claudeArgv[0], "claude -p (Claude Code, on your plan)",
+	out := map[string]agentKind{"claude": {startClaude, claudeArgv[0], "claude -p (Claude Code, with your login)",
 		"It may change files in its worktree and run read-only commands without asking; anything else asks you."}}
 	var file struct {
 		Agents map[string][]string `json:"agents"`

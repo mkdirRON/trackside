@@ -62,12 +62,26 @@ press `m`. In braille mode, the box under the map shows `m pixels` whenever
 your terminal can show the pixel map. `-mode pixel` or `-mode braille` picks
 one when you start Trackside.
 
-## Build and run
+## Install and run
+
+With Go 1.27 or later:
 
 ```bash
+go install github.com/mkdirRON/trackside@latest
+trackside
+```
+
+Or build it from a clone:
+
+```bash
+git clone https://github.com/mkdirRON/trackside
+cd trackside
 go build -o trackside .
 ./trackside
 ```
+
+The commands below use `./trackside`; if you installed it with `go install`,
+leave off the `./`.
 
 Trackside opens on its menu. Behind it is your live map, dimmed, when agents
 are connected, or a running demo when none are. Press Enter to open the live
@@ -190,10 +204,11 @@ Press `c` on the live map to open the Conductor: a chat down the right of the
 map where you can ask about your agents, such as "who needs approval?" or "what
 has coder been doing?". Type, press `enter` to send, and `esc` to close it.
 
-The answers come from Claude Code, which Trackside runs in the background on
-your Claude plan, so it needs the `claude` command, signed in. Each question
-uses your plan like any other Claude Code message, and the drawer shows how
-much of your plan's five-hour limit is used.
+The answers come from Claude Code, which Trackside runs in the background
+with your own Claude Code login, so it needs the `claude` command, signed in.
+Each question counts as Claude Code use. How Anthropic meters that (your
+plan's limits, or a separate allowance for programmatic use) depends on
+their current terms; the drawer shows the usage Claude Code reports.
 
 The Conductor itself only looks and asks. Its tools are Trackside's own
 (served by `trackside mcp`): `agents` and `activity` to see the live map, and
@@ -225,7 +240,8 @@ never touched.
   never deleted.
 - **One at a time,** and quitting Trackside stops it.
 
-**Which agents can be crew.** Claude Code, which runs on your Claude plan,
+**Which agents can be crew.** Claude Code, with your own login (used as for
+the Conductor, above),
 and any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 (ACP): Gemini CLI, Goose, OpenCode, Cursor, Copilot and others, or Codex and
 Claude through their ACP adapters. List them in `~/.trackside/agents.json`,
@@ -340,4 +356,14 @@ Run the tests with `go test ./...`.
   open.
 - Crew members work only while Trackside runs. The ACP driver is tested
   against a stand-in agent, not yet against a real one.
-- So far tested only on macOS, in Ghostty and Terminal.
+- So far tested by hand only on macOS, in Ghostty and Terminal. It builds on
+  Linux, and its tests run there in CI, but nobody has used it there yet.
+
+## Contributing
+
+Issues and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

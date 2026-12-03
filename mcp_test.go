@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -121,5 +123,21 @@ func TestMCPToolsNeverRotateTheEventsFile(t *testing.T) {
 	}
 	if _, err := os.Stat(eventsPath() + ".1"); err == nil {
 		t.Error("a tool set the events file aside")
+	}
+}
+
+// Each window keeps its own live map file, and the brain's tools read the
+// one they're given: two windows can give an agent different letters.
+func TestLiveFilePerWindow(t *testing.T) {
+	isolateHome(t)
+	if !strings.Contains(livePath(), fmt.Sprintf("live-%d.json", os.Getpid())) {
+		t.Errorf("this window's file: %s", livePath())
+	}
+	other := filepath.Join(t.TempDir(), "other-window.json")
+	b, _ := json.Marshal([]liveAgent{{Line: "T", Name: "elsewhere", Source: "claude-code", State: "working", Since: time.Now()}})
+	os.WriteFile(other, b, 0o600)
+	t.Setenv("TRACKSIDE_LIVE", other)
+	if out, err := mcpCall("agents", nil, time.Now()); err != nil || !strings.HasPrefix(out, "T elsewhere") {
+		t.Errorf("the tools should read the file they're given: %q %v", out, err)
 	}
 }

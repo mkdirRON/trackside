@@ -193,8 +193,19 @@ func TestCrewWithClaude(t *testing.T) {
 	if !strings.Contains(a.asks[0].title, "go test ./secret/...") || !strings.Contains(a.asks[1].title, "/outside/private.txt") {
 		t.Fatalf("the approval cards, in order: %q / %q", a.asks[0].title, a.asks[1].title)
 	}
-	a.answer(true)  // allow the command
-	a.answer(false) // deny the write
+	for _, q := range a.asks { // both have been waiting a while: the second behind the first
+		q.at = time.Now().Add(-2 * answerGrace)
+	}
+	a.handleKey("y") // allow the command
+	if m.state != crewWaiting {
+		t.Errorf("with a second question waiting, it's %q, not waiting", m.state)
+	}
+	a.handleKey("y") // a double-press: the write was only now shown
+	if len(a.asks) != 1 {
+		t.Fatal("a second y straight away answered a question that was only just shown")
+	}
+	a.asks[0].at = time.Now().Add(-2 * answerGrace)
+	a.handleKey("n") // deny the write
 	pump(t, a, func() bool { return m.state == crewFinished })
 	if m.result != "answers: r1=allow,r2=deny" {
 		t.Errorf("what it was told: %q", m.result)
@@ -208,6 +219,11 @@ func TestCrewWithClaude(t *testing.T) {
 	events, _ := os.ReadFile(eventsPath())
 	if !strings.Contains(string(events), `"name":"crew·tests"`) || !strings.Contains(string(events), "Bash · go") {
 		t.Errorf("its line on the map: %s", events)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(events)), "\n") {
+		if strings.Contains(line, `"src":"crew"`) && !strings.Contains(line, `"pid":`) {
+			t.Errorf("a crew event without its process id, so the map can't tell if it's gone: %s", line)
+		}
 	}
 	if strings.Contains(string(events), "secret") || strings.Contains(string(events), "private.txt") {
 		t.Errorf("a command or file path leaked into the events file: %s", events)

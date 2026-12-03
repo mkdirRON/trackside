@@ -133,8 +133,14 @@ func (m *crewMember) rules() string {
 
 // crewMapEvent puts what a crew member did on the live map, as any agent's
 // events are: through the events file, labels only.
+// Its process id goes with them, as the hooks' do, so if Trackside dies
+// without writing its goodbye, the live map still sees it's gone.
 func (a *App) crewMapEvent(m *crewMember, kind, label string) {
-	AppendEvent(Event{Time: time.Now(), Source: "crew", Agent: m.name, Name: "crew·" + m.name, Kind: kind, Label: label})
+	pid := 0
+	if m.sess != nil {
+		pid = m.sess.PID()
+	}
+	AppendEvent(Event{Time: time.Now(), Source: "crew", Agent: m.name, PID: pid, Name: "crew·" + m.name, Kind: kind, Label: label})
 }
 
 // crewHeard takes in one update from a crew member.
@@ -195,6 +201,9 @@ func (a *App) dropAsks(name string) {
 func (a *App) answer(yes bool) {
 	q := a.asks[0]
 	a.asks = a.asks[1:]
+	if len(a.asks) > 0 { // the next question is only now on screen: its grace starts now
+		a.asks[0].at = time.Now()
+	}
 	m := a.crewNamed(q.crew)
 	if m == nil {
 		return
@@ -204,6 +213,11 @@ func (a *App) answer(yes bool) {
 			m.sess.Answer(q.id, yes)
 		}
 		m.state = crewWorking
+		for _, o := range a.asks {
+			if o.crew == m.name {
+				m.state = crewWaiting // it asked something else too
+			}
+		}
 		return
 	}
 	if !yes {
@@ -401,6 +415,7 @@ func (a *App) closeCrew() {
 		a.listener.Close()
 		os.Remove(a.sock)
 	}
+	os.Remove(livePath()) // this window's live map: nobody reads it now
 }
 
 // handleCrewReq answers one of the brain's crew tool calls.

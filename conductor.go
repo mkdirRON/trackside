@@ -129,7 +129,7 @@ func (c *conductor) start() error {
 		}
 	}
 	mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"trackside": map[string]any{
-		"command": self, "args": []string{"mcp"}, "env": map[string]string{"TRACKSIDE_SOCKET": c.sock}}}})
+		"command": self, "args": []string{"mcp"}, "env": map[string]string{"TRACKSIDE_SOCKET": c.sock, "TRACKSIDE_LIVE": livePath()}}}})
 	dir := filepath.Join(dataDir(), "conductor")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

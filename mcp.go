@@ -148,7 +148,15 @@ type liveAgent struct {
 	Key      string    `json:"key"`
 }
 
-func livePath() string { return filepath.Join(dataDir(), "live.json") }
+// livePath is this window's live map file. Each window has its own (two
+// windows opened at different times can give an agent different letters);
+// the brain's tools are told which through TRACKSIDE_LIVE.
+func livePath() string {
+	if p := os.Getenv("TRACKSIDE_LIVE"); p != "" {
+		return p
+	}
+	return filepath.Join(dataDir(), fmt.Sprintf("live-%d.json", os.Getpid()))
+}
 
 func liveAgents(sc *Scene) []liveAgent {
 	out := []liveAgent{}

@@ -33,6 +33,7 @@ type Session interface {
 	Updates() <-chan Update      // closed after the Exited update
 	Answer(ask string, yes bool) // your answer to an Ask
 	Stop()                       // ends it and everything it started
+	PID() int                    // its process, so the live map can tell if it's gone
 }
 
 // Update is one thing a session did.
@@ -235,7 +236,8 @@ func (s *claudeSession) Answer(id string, yes bool) {
 		"subtype": "success", "request_id": id, "response": resp}})
 }
 
-func (s *claudeSession) Stop() { stopGroup(s.cmd, s.in) }
+func (s *claudeSession) Stop()    { stopGroup(s.cmd, s.in) }
+func (s *claudeSession) PID() int { return s.cmd.Process.Pid }
 
 // inputSummary is what a tool call wants, for the approval card: the
 // command, or the file, or its input in brief.
@@ -495,4 +497,5 @@ func (s *acpSession) Answer(id string, yes bool) {
 	s.write(map[string]any{"jsonrpc": "2.0", "id": perm.id, "result": map[string]any{"outcome": outcome}})
 }
 
-func (s *acpSession) Stop() { stopGroup(s.cmd, s.in) }
+func (s *acpSession) Stop()    { stopGroup(s.cmd, s.in) }
+func (s *acpSession) PID() int { return s.cmd.Process.Pid }
